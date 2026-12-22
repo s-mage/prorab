@@ -34,7 +34,26 @@ public final class WorkspaceState {
     public private(set) var parseIssues: [UUID: [ProcfileIssue]] = [:]
     public private(set) var loadErrors: [UUID: String] = [:]
     public private(set) var lastRemovedProject: RemovedProjectSnapshot?
-    public var selectedProcess: ProcessSelection?
+
+    /// Ephemeral ordered list of currently visible terminal panes (never persisted across restarts).
+    public private(set) var activeProcesses: [ProcessSelection] = []
+
+    /// Currently focused terminal pane (receives keyboard focus and is replaced by plain sidebar click).
+    public var focusedProcess: ProcessSelection?
+
+    /// Backwards-compatible alias for the focused pane. Setting it opens/focuses that single slot.
+    public var selectedProcess: ProcessSelection? {
+        get { focusedProcess }
+        set {
+            if let newValue {
+                activateProcess(newValue, additive: false)
+            } else {
+                activeProcesses.removeAll()
+                focusedProcess = nil
+            }
+        }
+    }
+
     public var storageError: String?
 
     private let store: SavedProjectsStore?
@@ -110,9 +129,7 @@ public final class WorkspaceState {
         loadedProcesses[id] = nil
         parseIssues[id] = nil
         loadErrors[id] = nil
-        if selectedProcess?.projectID == id {
-            selectedProcess = nil
-        }
+        deactivateProject(id: id)
         persist()
     }
 
@@ -134,8 +151,8 @@ public final class WorkspaceState {
         if let error = snapshot.loadError {
             loadErrors[snapshot.project.id] = error
         }
-        if selectedProcess == nil, let previous = snapshot.previousSelection {
-            selectedProcess = previous
+        if activeProcesses.isEmpty, let previous = snapshot.previousSelection {
+            activateProcess(previous, additive: false)
         }
         persist()
     }
@@ -254,6 +271,120 @@ public final class WorkspaceState {
         }
     }
 
+    // MARK: - Ephemeral Multi-Pane Layout (Step 9)
+
+    /// Opens a process tab in the active pane grid.
+    /// - `additive == false` (plain click): focuses the pane if already visible, otherwise replaces
+    ///   the focused slot (or opens as the sole pane when none are active).
+    /// - `additive == true` (`Cmd+Click`): appends the pane alongside existing active panes and focuses it.
+    public func activateProcess(_ selection: ProcessSelection, additive: Bool = false) {
+        if activeProcesses.contains(selection) {
+            focusedProcess = selection
+            return
+        }
+
+        if additive || activeProcesses.isEmpty {
+            activeProcesses.append(selection)
+            focusedProcess = selection
+            return
+        }
+
+        if let focused = focusedProcess, let index = activeProcesses.firstIndex(of: focused) {
+            activeProcesses[index] = selection
+        } else {
+            activeProcesses = [selection]
+        }
+        focusedProcess = selection
+    }
+
+    /// Moves focus to an already-active pane (or activates it if not yet visible).
+    public func focusProcess(_ selection: ProcessSelection) {
+        if activeProcesses.contains(selection) {
+            focusedProcess = selection
+        } else {
+            activateProcess(selection, additive: false)
+        }
+    }
+
+    /// Opens all loaded processes in a project in the active pane grid.
+    /// - `additive == false` (plain click on project header): replaces the grid with all tabs in that project.
+    /// - `additive == true` (`Cmd+Click` on project header): appends any not-yet-active tabs from that project.
+    public func activateProject(id: UUID, additive: Bool = false) {
+        guard let entries = loadedProcesses[id], !entries.isEmpty else { return }
+        let projectSelections = entries.map { ProcessSelection(projectID: id, entryID: $0.id) }
+
+        if additive {
+            for sel in projectSelections where !activeProcesses.contains(sel) {
+                activeProcesses.append(sel)
+            }
+            if focusedProcess == nil || !activeProcesses.contains(focusedProcess!) {
+                focusedProcess = projectSelections.first
+            }
+        } else {
+            activeProcesses = projectSelections
+            if let current = focusedProcess, projectSelections.contains(current) {
+                focusedProcess = current
+            } else {
+                focusedProcess = projectSelections.first
+            }
+        }
+    }
+
+    /// Toggles all panes of a project: hides them if any are currently visible, otherwise opens all of them.
+    public func toggleProjectPanes(id: UUID, additive: Bool = false) {
+        if hasActivePane(in: id) && !additive {
+            deactivateProject(id: id)
+        } else {
+            activateProject(id: id, additive: additive)
+        }
+    }
+
+    /// Hides an active pane without stopping its underlying process.
+    public func deactivateProcess(_ selection: ProcessSelection) {
+        guard let index = activeProcesses.firstIndex(of: selection) else { return }
+        activeProcesses.remove(at: index)
+
+        if focusedProcess == selection {
+            if activeProcesses.isEmpty {
+                focusedProcess = nil
+            } else {
+                let nextIndex = min(index, activeProcesses.count - 1)
+                focusedProcess = activeProcesses[nextIndex]
+            }
+        }
+    }
+
+    /// Hides all active panes belonging to a project without stopping its processes.
+    public func deactivateProject(id: UUID) {
+        activeProcesses.removeAll { $0.projectID == id }
+        if let focused = focusedProcess, !activeProcesses.contains(focused) {
+            focusedProcess = activeProcesses.first
+        }
+    }
+
+    /// Hides all active panes without stopping any running processes.
+    public func deactivateAllPanes() {
+        activeProcesses.removeAll()
+        focusedProcess = nil
+    }
+
+    public func isPaneActive(_ selection: ProcessSelection) -> Bool {
+        activeProcesses.contains(selection)
+    }
+
+    public func hasActivePane(in projectID: UUID) -> Bool {
+        activeProcesses.contains { $0.projectID == projectID }
+    }
+
+    public func details(for selection: ProcessSelection) -> (project: ProjectEntry, entry: ProcfileEntry)? {
+        guard let project = projects.first(where: { $0.id == selection.projectID }),
+              let entry = loadedProcesses[project.id]?.first(where: { $0.id == selection.entryID })
+        else {
+            return nil
+        }
+        return (project, entry)
+    }
+
     // MARK: - Queries & Shutdown
 
     public func session(for selection: ProcessSelection) -> ProcessSession? {
@@ -288,13 +419,8 @@ public final class WorkspaceState {
     }
 
     public func selectedDetails() -> (project: ProjectEntry, entry: ProcfileEntry)? {
-        guard let selectedProcess,
-              let project = projects.first(where: { $0.id == selectedProcess.projectID }),
-              let entry = loadedProcesses[project.id]?.first(where: { $0.id == selectedProcess.entryID })
-        else {
-            return nil
-        }
-        return (project, entry)
+        guard let focusedProcess else { return nil }
+        return details(for: focusedProcess)
     }
 
     /// Synchronously stops every running process group across all projects.
@@ -336,14 +462,21 @@ public final class WorkspaceState {
     }
 
     private func ensureSelection(in projectID: UUID, entries: [ProcfileEntry]) {
-        let selectionIsValidInProject = selectedProcess.map { selection in
-            selection.projectID == projectID && entries.contains(where: { $0.id == selection.entryID })
-        } ?? false
+        let validIDs = Set(entries.map(\.id))
 
-        if selectedProcess == nil || (selectedProcess?.projectID == projectID && !selectionIsValidInProject) {
-            selectedProcess = entries.first.map {
-                ProcessSelection(projectID: projectID, entryID: $0.id)
-            }
+        // Prune any active panes from this project whose entries were removed from the Procfile.
+        activeProcesses.removeAll { sel in
+            sel.projectID == projectID && !validIDs.contains(sel.entryID)
+        }
+
+        if let focused = focusedProcess, !activeProcesses.contains(focused) {
+            focusedProcess = activeProcesses.first
+        }
+
+        if activeProcesses.isEmpty, let first = entries.first {
+            let selection = ProcessSelection(projectID: projectID, entryID: first.id)
+            activeProcesses = [selection]
+            focusedProcess = selection
         }
     }
 

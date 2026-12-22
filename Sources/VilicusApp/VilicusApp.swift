@@ -21,6 +21,7 @@ struct VilicusApp: App {
                     }
                 }
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -49,6 +50,22 @@ struct VilicusApp: App {
                     isSidebarVisible.toggle()
                 }
                 .keyboardShortcut("s", modifiers: [.command, .control])
+
+                Divider()
+
+                Button("Hide Focused Pane") {
+                    if let focused = workspace.focusedProcess {
+                        workspace.deactivateProcess(focused)
+                    }
+                }
+                .keyboardShortcut("w", modifiers: [.command, .option])
+                .disabled(workspace.focusedProcess == nil)
+
+                Button("Hide All Panes") {
+                    workspace.deactivateAllPanes()
+                }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
+                .disabled(workspace.activeProcesses.isEmpty)
             }
         }
     }

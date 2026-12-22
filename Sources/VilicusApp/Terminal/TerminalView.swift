@@ -6,15 +6,27 @@ import VilicusCore
 /// https://developer.apple.com/documentation/swiftui/nsviewrepresentable
 struct TerminalView: NSViewRepresentable {
     let session: ProcessSession
+    let isFocusedPane: Bool
+    let onDidFocus: () -> Void
     let onRestartRequested: () -> Void
 
     func makeNSView(context: Context) -> TerminalNSView {
         let view = TerminalNSView()
-        view.attach(session: session, onRestartRequested: onRestartRequested)
+        view.attach(
+            session: session,
+            isFocusedPane: isFocusedPane,
+            onDidFocus: onDidFocus,
+            onRestartRequested: onRestartRequested
+        )
         return view
     }
 
     func updateNSView(_ nsView: TerminalNSView, context: Context) {
-        nsView.attach(session: session, onRestartRequested: onRestartRequested)
+        nsView.attach(
+            session: session,
+            isFocusedPane: isFocusedPane,
+            onDidFocus: onDidFocus,
+            onRestartRequested: onRestartRequested
+        )
     }
 }

@@ -7,8 +7,8 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 ## Current Status
 
 - **Last updated:** 2026-12-22
-- **Next step:** Manual checkpoint after Step 8 (then Step 9 — multiple active terminals layout)
-- **Manual checkpoints requested by user:** after **Step 4** *(passed)* and after **Step 8** *(current checkpoint)*
+- **Next step:** All 9 core incremental steps complete! Ready for manual testing or items under **Later (after Step 9)**.
+- **Manual checkpoints requested by user:** after **Step 4** *(passed)* and after **Step 8** *(passed)*
 
 ## Environment & Versions (checked 2026-12-22)
 
@@ -101,19 +101,20 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 - [x] Apply Boring Tomorrow light color scheme (full 256-color palette, cursor, and selection colors translated from WezTerm TOML to `libghostty-vt`).
 - [x] Add bounded ANSI-stripped rolling log writer (`~/Library/Logs/Vilicus/<project>/<process>.log`, 5 MB cap) with "Copy Log Path" / "Copy Error" actions for LLM debugging.
 - [x] **Verify (automated):** 26/26 `swift test` unit + integration tests pass and `scripts/build-app.sh` builds & signs `build/Vilicus.app`.
-- [ ] **Manual checkpoint:** Inspect live status indicators, Stop/Start/Reload controls, Enter-to-restart, Boring Tomorrow colors, error detection, and Copy Error / Copy Log Path on real projects.
+- [x] **Manual checkpoint:** Inspect live status indicators, Stop/Start/Reload controls, Enter-to-restart, Boring Tomorrow colors, error detection, and Copy Error / Copy Log Path on real projects.
 
 ### Step 9 — Multiple active terminals layout
-- [ ] Implement ephemeral active slot list in `WorkspaceState` (never saved between sessions):
-  - Click process tab → replace focused active slot (or open sole pane if none active).
-  - `Cmd+Click` (or `+`) → append pane alongside currently active panes.
-  - Click project header → open all processes in that project as active panes.
+- [x] Implement ephemeral active slot list in `WorkspaceState` (never saved between sessions):
+  - Click process tab → replace focused active slot (or focus if already active, or open sole pane if none active).
+  - `Cmd+Click` (or context menu "Open in Split") → append pane alongside currently active panes.
+  - Click project header → open all processes in that project as active panes (`Cmd+Click` appends).
   - `×` on active pane → deactivate (hide without killing process).
-  - `Deactivate Project` button on project header → hide all panes in that project without killing processes.
-- [ ] Build adaptive multi-pane grid layout (`1` full, `2` split, `3–4` 2×2, `5–6` 3×2, scrollable with minimum readable pane size on narrower windows).
-- [ ] **Verify:** Open a full project (5–6 interactive panes), interact with two panes, deactivate individual panes and the whole project while processes keep running, resize window smaller without collapsing.
+  - `Hide Project Panes` (`eye.slash`) button on project header → hide all panes in that project without killing processes.
+- [x] Build adaptive multi-pane grid layout (`TerminalGridLayout`: `1` full, `2` split, `3` 2+1, `4` 2×2, `5` 3+2, `6` 3×2, scrollable with minimum readable pane size `360×220` on narrower/shorter windows).
+- [x] **Verify:** Unit + integration tests in `MultiPaneLayoutTests` verify grid shapes, narrow-window clamping/scrolling, Cmd+Click append, slot replacement, project open, non-destructive hide, and ephemeral restart behavior; `build/Vilicus.app` built & signed.
 
 ### Later (after Step 9)
+- [ ] Review all hover effects across the app and remove unnecessary hover boxes/highlights.
 - [ ] `MenuBarExtra` top bar health icon + quick jump menu to unhealthy processes.
 - [ ] `UNUserNotificationCenter` notifications for reliable failure transitions (debounced, suppressed when focused).
 - [ ] Configurable terminal color themes (light/dark presets, Boring Tomorrow default, WezTerm/Ghostty theme file import, follow system appearance).

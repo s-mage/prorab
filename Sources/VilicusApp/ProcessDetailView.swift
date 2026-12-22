@@ -2,46 +2,83 @@ import AppKit
 import SwiftUI
 import VilicusCore
 
-/// Detail pane hosting the selected process's live `libghostty-vt` terminal alongside a compact,
-/// always-visible header bar (status, Start or Stop/Restart, Copy Error / Copy Log Path).
-/// Follows AGENTS.md: no bordered cards, no modals/popovers.
+/// Adaptive multi-pane terminal grid hosting all currently active (visible) processes.
+/// Top-row pane headers share `VilicusChrome.topBarHeight` so they align cleanly with `● ● ● Vilicus`.
+/// Uses crisp hairline dividers instead of bordered cards (per AGENTS.md).
 struct ProcessDetailView: View {
     var workspace: WorkspaceState
-
-    @State private var copiedFeedback: String?
+    var isSidebarVisible: Bool
 
     var body: some View {
-        if let details = workspace.selectedDetails() {
-            let project = details.project
-            let entry = details.entry
-            let selection = ProcessSelection(projectID: project.id, entryID: entry.id)
-            let session = workspace.session(for: selection)
-            let issues = workspace.parseIssues[project.id] ?? []
+        let active = workspace.activeProcesses
 
-            VStack(alignment: .leading, spacing: 0) {
-                header(project: project, entry: entry, selection: selection, session: session)
+        if active.isEmpty {
+            VStack(spacing: 0) {
+                TitlebarInteractionView()
+                    .frame(height: VilicusChrome.topBarHeight)
                 Divider()
+                emptyState
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            GeometryReader { geometry in
+                let layout = TerminalGridLayout.compute(
+                    paneCount: active.count,
+                    availableWidth: max(1, geometry.size.width),
+                    availableHeight: max(1, geometry.size.height)
+                )
 
-                if !issues.isEmpty {
-                    issuesBanner(issues)
+                if layout.needsVerticalScroll {
+                    ScrollView(.vertical) {
+                        gridContent(active: active, layout: layout)
+                    }
+                } else {
+                    gridContent(active: active, layout: layout)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+            }
+        }
+    }
+
+    private func gridContent(active: [ProcessSelection], layout: TerminalGridLayout) -> some View {
+        let isMultiPane = active.count > 1
+
+        return VStack(spacing: 0) {
+            ForEach(Array(layout.rows.enumerated()), id: \.offset) { rowOffset, paneIndices in
+                if rowOffset > 0 {
                     Divider()
                 }
 
-                if let session {
-                    TerminalView(session: session) {
-                        workspace.restartProcess(selection: selection)
+                HStack(spacing: 0) {
+                    ForEach(Array(paneIndices.enumerated()), id: \.element) { colOffset, paneIndex in
+                        if colOffset > 0 {
+                            Divider()
+                        }
+
+                        let selection = active[paneIndex]
+                        let needsTrafficLightInset = !isSidebarVisible && rowOffset == 0 && colOffset == 0
+                        TerminalPaneView(
+                            workspace: workspace,
+                            selection: selection,
+                            isMultiPane: isMultiPane,
+                            isFocused: workspace.focusedProcess == selection,
+                            isTopRow: rowOffset == 0,
+                            needsTrafficLightInset: needsTrafficLightInset
+                        )
+                        .id(selection)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ContentUnavailableView(
-                        "Not Running",
-                        systemImage: "terminal",
-                        description: Text("Click Run on \(project.displayName) or Start to launch \(entry.name).")
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .frame(height: layout.needsVerticalScroll ? layout.rowHeight : nil)
+                .frame(maxHeight: layout.needsVerticalScroll ? nil : .infinity)
             }
-        } else if workspace.projects.isEmpty {
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if workspace.projects.isEmpty {
             ContentUnavailableView(
                 VilicusInfo.appName,
                 systemImage: "terminal",
@@ -49,109 +86,181 @@ struct ProcessDetailView: View {
             )
         } else {
             ContentUnavailableView(
-                "No Process Selected",
-                systemImage: "play.rectangle",
-                description: Text("Click Run on a project in the sidebar, then select a process tab.")
+                "No Active Panes",
+                systemImage: "rectangle.split.2x2",
+                description: Text("Click a process tab to view it, Cmd+Click to open alongside, or click a project name to show/hide all its tabs.")
             )
         }
     }
+}
 
-    private func header(
+private struct TerminalPaneView: View {
+    var workspace: WorkspaceState
+    let selection: ProcessSelection
+    let isMultiPane: Bool
+    let isFocused: Bool
+    let isTopRow: Bool
+    let needsTrafficLightInset: Bool
+
+    @State private var copiedFeedback: String?
+
+    var body: some View {
+        if let details = workspace.details(for: selection) {
+            let project = details.project
+            let entry = details.entry
+            let session = workspace.session(for: selection)
+            let issues = workspace.parseIssues[project.id] ?? []
+
+            VStack(alignment: .leading, spacing: 0) {
+                paneHeader(project: project, entry: entry, session: session)
+
+                // Hairline divider (accented 2pt bottom highlight on focused pane when multiple panes are open).
+                if isMultiPane && isFocused {
+                    Rectangle()
+                        .fill(Color.accentColor)
+                        .frame(height: 2)
+                } else {
+                    Divider()
+                }
+
+                if !isMultiPane && !issues.isEmpty {
+                    issuesBanner(issues)
+                    Divider()
+                }
+
+                if let session {
+                    TerminalView(
+                        session: session,
+                        isFocusedPane: isFocused,
+                        onDidFocus: {
+                            if workspace.focusedProcess != selection {
+                                workspace.focusProcess(selection)
+                            }
+                        },
+                        onRestartRequested: {
+                            workspace.restartProcess(selection: selection)
+                        }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView(
+                        "Not Running",
+                        systemImage: "terminal",
+                        description: Text("Click Start to launch \(entry.name).")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        workspace.focusProcess(selection)
+                    }
+                }
+            }
+        }
+    }
+
+    private func paneHeader(
         project: ProjectEntry,
         entry: ProcfileEntry,
-        selection: ProcessSelection,
         session: ProcessSession?
     ) -> some View {
         let status = session?.status ?? .stopped
+        let leadingPadding: CGFloat = needsTrafficLightInset ? VilicusChrome.trafficLightInset : (isMultiPane ? 10 : 12)
+        let trailingPadding: CGFloat = isMultiPane ? 8 : 10
 
-        return HStack(spacing: 10) {
-            HStack(spacing: 5) {
+        return HStack(spacing: isMultiPane ? 6 : 10) {
+            // Unified 12pt typography: bold process name, monospace command, green Running, normal rest.
+            HStack(spacing: 4) {
                 Text(project.displayName)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(isFocused || !isMultiPane ? .primary : .secondary)
+                    .lineLimit(1)
                 Text("/")
-                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                 Text(entry.name)
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.primary)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(isFocused || !isMultiPane ? .primary : .secondary)
+                    .lineLimit(1)
             }
             .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                workspace.focusProcess(selection)
+            }
 
             statusLabel(status: status, hasWarning: session?.hasWarning ?? false)
                 .fixedSize(horizontal: true, vertical: false)
 
-            Text(entry.command)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
+            if !isMultiPane {
+                Text(entry.command)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
             if let copiedFeedback {
                 Text(copiedFeedback)
-                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
-            if let excerpt = session?.lastErrorExcerpt, !excerpt.isEmpty {
-                Button("Copy Error") {
-                    copyToPasteboard(excerpt, feedback: "Copied error")
+            // Icon-only actions in all states (single-pane and multi-pane), no hover box.
+            HStack(spacing: 4) {
+                if let excerpt = session?.lastErrorExcerpt, !excerpt.isEmpty {
+                    PaneActionButton(
+                        systemImage: "exclamationmark.bubble",
+                        helpText: "Copy Last Error",
+                        tint: .red,
+                        action: { copyToPasteboard(excerpt, feedback: "Copied error") }
+                    )
                 }
-                .buttonStyle(.borderless)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.red)
-            }
 
-            if let logURL = session?.logFileURL {
-                Button("Copy Log Path") {
-                    copyToPasteboard(logURL.path, feedback: "Copied log path")
+                if let logURL = session?.logFileURL {
+                    PaneActionButton(
+                        systemImage: "doc.plaintext",
+                        helpText: "Copy Log Path",
+                        action: { copyToPasteboard(logURL.path, feedback: "Copied log path") }
+                    )
                 }
-                .buttonStyle(.borderless)
-                .font(.system(size: 11))
-                .foregroundStyle(.primary)
-            }
 
-            if status.isRunning {
-                Button {
-                    workspace.stopProcess(selection: selection)
-                } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.primary)
+                if status.isRunning {
+                    PaneActionButton(
+                        systemImage: "stop.fill",
+                        helpText: "Stop \(entry.name)",
+                        action: { workspace.stopProcess(selection: selection) }
+                    )
 
-                Button {
-                    workspace.restartProcess(selection: selection)
-                } label: {
-                    Label("Restart", systemImage: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
+                    PaneActionButton(
+                        systemImage: "arrow.clockwise",
+                        helpText: "Restart \(entry.name)",
+                        action: { workspace.restartProcess(selection: selection) }
+                    )
+                } else {
+                    PaneActionButton(
+                        systemImage: "play.fill",
+                        helpText: "Start \(entry.name)",
+                        action: { workspace.restartProcess(selection: selection) }
+                    )
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.primary)
-            } else {
-                Button {
-                    workspace.restartProcess(selection: selection)
-                } label: {
-                    Label("Start", systemImage: "play.fill")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.primary)
-            }
 
-            Button("Reveal") {
-                NSWorkspace.shared.activateFileViewerSelecting([project.procfileURL])
+                PaneActionButton(
+                    systemImage: "xmark",
+                    helpText: "Hide Pane (keeps process running)",
+                    action: { workspace.deactivateProcess(selection) }
+                )
             }
-            .buttonStyle(.link)
-            .font(.system(size: 11))
-            .help("Reveal \(project.fileName) in Finder")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .font(.system(size: 12))
+        .padding(.leading, leadingPadding)
+        .padding(.trailing, trailingPadding)
+        .frame(height: isTopRow ? VilicusChrome.topBarHeight : 28)
+        .background {
+            if isTopRow {
+                TitlebarInteractionView()
+            }
+        }
     }
 
     @ViewBuilder
@@ -159,25 +268,20 @@ struct ProcessDetailView: View {
         switch status {
         case .running:
             if hasWarning {
-                Text("Running (warning)")
-                    .font(.system(size: 11, weight: .medium))
+                Text(isMultiPane ? "Warning" : "Running (warning)")
                     .foregroundStyle(.orange)
             } else {
                 Text("Running")
-                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.green)
             }
         case let .buildError(count):
             Text("ERR[\(count)]")
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.red)
         case let .exited(code):
             Text("EXITED[\(code)]")
-                .font(.system(size: 11, weight: code == 0 ? .medium : .semibold, design: .monospaced))
                 .foregroundStyle(code == 0 ? Color.secondary : Color.red)
         case .stopped:
             Text("Stopped")
-                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
         }
     }
@@ -197,7 +301,7 @@ struct ProcessDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.orange.opacity(0.12))
     }
@@ -212,5 +316,25 @@ struct ProcessDetailView: View {
                 copiedFeedback = nil
             }
         }
+    }
+}
+
+private struct PaneActionButton: View {
+    let systemImage: String
+    let helpText: String
+    var tint: Color = .primary
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5))
+                .foregroundStyle(tint)
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(helpText)
+        .help(helpText)
     }
 }

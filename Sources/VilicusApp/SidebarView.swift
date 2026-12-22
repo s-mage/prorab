@@ -10,6 +10,20 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Top bar aligned with the macOS traffic lights and the detail pane header bar.
+            HStack(spacing: 6) {
+                Text(VilicusInfo.appName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, VilicusChrome.trafficLightInset)
+            .padding(.trailing, 10)
+            .frame(height: VilicusChrome.topBarHeight)
+            .background(TitlebarInteractionView())
+
+            Divider()
+
             if let storageError = workspace.storageError {
                 storageErrorBanner(storageError)
                 Divider()
@@ -137,6 +151,8 @@ private struct ProjectSectionView: View {
     var workspace: WorkspaceState
     let project: ProjectEntry
 
+    @State private var lastHeaderClickTime: Date?
+
     private var entries: [ProcfileEntry] {
         workspace.loadedProcesses[project.id] ?? []
     }
@@ -151,6 +167,10 @@ private struct ProjectSectionView: View {
 
     private var hasRunning: Bool {
         workspace.hasRunningProcess(in: project.id)
+    }
+
+    private var hasActivePane: Bool {
+        workspace.hasActivePane(in: project.id)
     }
 
     var body: some View {
@@ -177,9 +197,13 @@ private struct ProjectSectionView: View {
                         ProcessTabRow(
                             entry: entry,
                             session: workspace.session(for: selection),
-                            isSelected: workspace.selectedProcess == selection,
-                            onSelect: {
-                                workspace.selectedProcess = selection
+                            isFocused: workspace.focusedProcess == selection,
+                            isActive: workspace.isPaneActive(selection),
+                            onSelect: { additive in
+                                workspace.activateProcess(selection, additive: additive)
+                            },
+                            onDeactivate: {
+                                workspace.deactivateProcess(selection)
                             },
                             onStop: {
                                 workspace.stopProcess(selection: selection)
@@ -214,58 +238,102 @@ private struct ProjectSectionView: View {
     }
 
     private var headerRow: some View {
-        HStack(spacing: 2) {
-            if !project.fileExists {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.orange)
-                    .padding(.trailing, 2)
+        HStack(spacing: 0) {
+            // Instant single-click (no double-click wait): toggles showing/hiding all panes of this project
+            // (Cmd+Click appends). A second click within NSEvent.doubleClickInterval starts all processes
+            // and opens their panes.
+            Button {
+                let now = Date()
+                let isDoubleClick = lastHeaderClickTime.map {
+                    now.timeIntervalSince($0) <= NSEvent.doubleClickInterval
+                } ?? false
+
+                if isDoubleClick {
+                    lastHeaderClickTime = nil
+                    workspace.runProject(id: project.id)
+                    workspace.activateProject(id: project.id, additive: false)
+                } else {
+                    lastHeaderClickTime = now
+                    let additive = NSEvent.modifierFlags.contains(.command)
+                    workspace.toggleProjectPanes(id: project.id, additive: additive)
+                }
+            } label: {
+                HStack(spacing: 2) {
+                    if !project.fileExists {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.orange)
+                            .padding(.trailing, 2)
+                    }
+
+                    Text(project.displayName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if !entries.isEmpty {
+                        Text("\(entries.count)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .padding(.leading, 3)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help("Click to show/hide all panes · Double-click to start all")
 
-            Text(project.displayName)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            // Exact same trailing button geometry (20pt width, 2pt spacing, 4pt trailing padding)
+            // as ProcessTabRow so Play, Stop, and Restart icons align on one vertical axis.
+            HStack(spacing: 2) {
+                if hasRunning {
+                    SidebarActionIconButton(
+                        systemImage: "stop.fill",
+                        accessibilityLabel: "Stop \(project.displayName)",
+                        helpText: "Stop Project",
+                        isSelectedRow: false,
+                        isPrimaryTone: true,
+                        action: { workspace.stopProject(id: project.id) }
+                    )
 
-            if !entries.isEmpty {
-                Text("\(entries.count)")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .padding(.leading, 3)
-            }
-
-            Spacer(minLength: 4)
-
-            // Show only the action that applies now: Stop + Reload/Restart when running, or Run when stopped.
-            // Rare "Remove Project" lives in the context menu.
-            if hasRunning {
-                HeaderIconButton(
-                    systemImage: "stop.fill",
-                    accessibilityLabel: "Stop \(project.displayName)",
-                    helpText: "Stop Project",
-                    action: { workspace.stopProject(id: project.id) }
-                )
-
-                HeaderIconButton(
-                    systemImage: "arrow.clockwise",
-                    accessibilityLabel: "Reload and restart \(project.displayName)",
-                    helpText: "Reload & Restart Project",
-                    action: { workspace.restartProject(id: project.id) }
-                )
-            } else {
-                HeaderIconButton(
-                    systemImage: "play.fill",
-                    accessibilityLabel: "Run \(project.displayName)",
-                    helpText: "Run Project",
-                    action: { workspace.runProject(id: project.id) }
-                )
+                    SidebarActionIconButton(
+                        systemImage: "arrow.clockwise",
+                        accessibilityLabel: "Reload and restart \(project.displayName)",
+                        helpText: "Reload & Restart Project",
+                        isSelectedRow: false,
+                        isPrimaryTone: true,
+                        action: { workspace.restartProject(id: project.id) }
+                    )
+                } else {
+                    SidebarActionIconButton(
+                        systemImage: "play.fill",
+                        accessibilityLabel: "Run \(project.displayName)",
+                        helpText: "Run Project",
+                        isSelectedRow: false,
+                        isPrimaryTone: true,
+                        action: { workspace.runProject(id: project.id) }
+                    )
+                }
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.leading, 6)
+        .padding(.trailing, 4)
         .frame(height: 24)
         .contextMenu {
+            if !entries.isEmpty {
+                Button(hasActivePane ? "Hide Project Panes" : "Open All Panes") {
+                    workspace.toggleProjectPanes(id: project.id, additive: false)
+                }
+                Button("Append All Panes") {
+                    workspace.activateProject(id: project.id, additive: true)
+                }
+                Divider()
+            }
             if hasRunning {
                 Button("Stop Project") {
                     workspace.stopProject(id: project.id)
@@ -290,40 +358,13 @@ private struct ProjectSectionView: View {
     }
 }
 
-private struct HeaderIconButton: View {
-    let systemImage: String
-    let accessibilityLabel: String
-    let helpText: String
-    let action: () -> Void
-
-    @State private var isHovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.primary)
-                .frame(width: 20, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(isHovering ? Color.primary.opacity(0.08) : Color.clear)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovering = hovering
-        }
-        .accessibilityLabel(accessibilityLabel)
-        .help(helpText)
-    }
-}
-
 private struct ProcessTabRow: View {
     let entry: ProcfileEntry
     let session: ProcessSession?
-    let isSelected: Bool
-    let onSelect: () -> Void
+    let isFocused: Bool
+    let isActive: Bool
+    let onSelect: (_ additive: Bool) -> Void
+    let onDeactivate: () -> Void
     let onStop: () -> Void
     let onRestart: () -> Void
 
@@ -338,15 +379,18 @@ private struct ProcessTabRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            Button(action: onSelect) {
+        HStack(spacing: 0) {
+            Button {
+                let additive = NSEvent.modifierFlags.contains(.command)
+                onSelect(additive)
+            } label: {
                 HStack(spacing: 5) {
                     statusGlyph
                         .frame(width: 11, alignment: .center)
 
                     Text(entry.name)
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .foregroundStyle(isFocused ? Color.white : Color.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
 
@@ -359,31 +403,36 @@ private struct ProcessTabRow: View {
             }
             .buttonStyle(.plain)
 
-            // Show only controls that make sense for the tab's current state.
-            if status.isRunning {
-                TabIconButton(
-                    systemImage: "stop.fill",
-                    accessibilityLabel: "Stop \(entry.name)",
-                    helpText: "Stop",
-                    isSelectedRow: isSelected,
-                    action: onStop
-                )
+            // Same 20pt button width and 2pt spacing as project headers for razor-sharp right alignment.
+            HStack(spacing: 2) {
+                if status.isRunning {
+                    SidebarActionIconButton(
+                        systemImage: "stop.fill",
+                        accessibilityLabel: "Stop \(entry.name)",
+                        helpText: "Stop",
+                        isSelectedRow: isFocused,
+                        isPrimaryTone: false,
+                        action: onStop
+                    )
 
-                TabIconButton(
-                    systemImage: "arrow.clockwise",
-                    accessibilityLabel: "Restart \(entry.name)",
-                    helpText: "Restart",
-                    isSelectedRow: isSelected,
-                    action: onRestart
-                )
-            } else {
-                TabIconButton(
-                    systemImage: "play.fill",
-                    accessibilityLabel: "Start \(entry.name)",
-                    helpText: "Start",
-                    isSelectedRow: isSelected,
-                    action: onRestart
-                )
+                    SidebarActionIconButton(
+                        systemImage: "arrow.clockwise",
+                        accessibilityLabel: "Restart \(entry.name)",
+                        helpText: "Restart",
+                        isSelectedRow: isFocused,
+                        isPrimaryTone: false,
+                        action: onRestart
+                    )
+                } else {
+                    SidebarActionIconButton(
+                        systemImage: "play.fill",
+                        accessibilityLabel: "Start \(entry.name)",
+                        helpText: "Start",
+                        isSelectedRow: isFocused,
+                        isPrimaryTone: false,
+                        action: onRestart
+                    )
+                }
             }
         }
         .padding(.leading, 6)
@@ -398,6 +447,16 @@ private struct ProcessTabRow: View {
             isHovering = hovering
         }
         .contextMenu {
+            if isActive {
+                Button("Hide Pane") {
+                    onDeactivate()
+                }
+            } else {
+                Button("Open in Split") {
+                    onSelect(true)
+                }
+            }
+            Divider()
             if status.isRunning {
                 Button("Stop") {
                     onStop()
@@ -432,25 +491,25 @@ private struct ProcessTabRow: View {
         case .running:
             Image(systemName: "circle.fill")
                 .font(.system(size: 6))
-                .foregroundStyle(isSelected ? Color.white : (hasWarning ? Color.orange : Color.green))
+                .foregroundStyle(isFocused ? Color.white : (hasWarning ? Color.orange : Color.green))
         case .buildError:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 9))
-                .foregroundStyle(isSelected ? Color.white : Color.red)
+                .foregroundStyle(isFocused ? Color.white : Color.red)
         case let .exited(code):
             if code != 0 {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 9))
-                    .foregroundStyle(isSelected ? Color.white : Color.red)
+                    .foregroundStyle(isFocused ? Color.white : Color.red)
             } else {
                 Image(systemName: "circle")
                     .font(.system(size: 6, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.8) : Color.secondary)
+                    .foregroundStyle(isFocused ? Color.white.opacity(0.8) : Color.secondary)
             }
         case .stopped:
             Image(systemName: "circle")
                 .font(.system(size: 6, weight: .semibold))
-                .foregroundStyle(isSelected ? Color.white.opacity(0.8) : Color.secondary)
+                .foregroundStyle(isFocused ? Color.white.opacity(0.8) : Color.secondary)
         }
     }
 
@@ -459,14 +518,14 @@ private struct ProcessTabRow: View {
         switch status {
         case let .buildError(count):
             Text("ERR[\(count)]")
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(isSelected ? Color.white : Color.red)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(isFocused ? Color.white : Color.red)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         case let .exited(code):
             Text("EXITED[\(code)]")
-                .font(.system(size: 10, weight: code == 0 ? .regular : .semibold, design: .monospaced))
-                .foregroundStyle(isSelected ? Color.white : (code == 0 ? Color.secondary : Color.red))
+                .font(.system(size: 10, weight: code == 0 ? .regular : .semibold))
+                .foregroundStyle(isFocused ? Color.white : (code == 0 ? Color.secondary : Color.red))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         case .running, .stopped:
@@ -475,8 +534,11 @@ private struct ProcessTabRow: View {
     }
 
     private var backgroundColor: Color {
-        if isSelected {
+        if isFocused {
             return Color.accentColor
+        }
+        if isActive {
+            return Color.accentColor.opacity(isHovering ? 0.22 : 0.14)
         }
         if isHovering {
             return Color.primary.opacity(0.06)
@@ -485,11 +547,12 @@ private struct ProcessTabRow: View {
     }
 }
 
-private struct TabIconButton: View {
+private struct SidebarActionIconButton: View {
     let systemImage: String
     let accessibilityLabel: String
     let helpText: String
     let isSelectedRow: Bool
+    let isPrimaryTone: Bool
     let action: () -> Void
 
     @State private var isHovering = false
@@ -497,11 +560,11 @@ private struct TabIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 9, weight: .medium))
+                .font(.system(size: isPrimaryTone ? 10 : 9, weight: .medium))
                 .foregroundStyle(iconColor)
-                .frame(width: 17, height: 17)
+                .frame(width: 20, height: 18)
                 .background(
-                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(hoverFill)
                 )
                 .contentShape(Rectangle())
@@ -518,7 +581,10 @@ private struct TabIconButton: View {
         if isSelectedRow {
             return AnyShapeStyle(Color.white)
         }
-        return isHovering ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)
+        if isPrimaryTone || isHovering {
+            return AnyShapeStyle(.primary)
+        }
+        return AnyShapeStyle(.secondary)
     }
 
     private var hoverFill: Color {

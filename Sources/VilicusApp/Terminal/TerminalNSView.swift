@@ -25,6 +25,8 @@ final class TerminalNSView: NSView {
 
     private var session: ProcessSession?
     private var onRestartRequested: (() -> Void)?
+    private var onDidFocus: (() -> Void)?
+    private var wasFocusedPane = false
     private var cachedSnapshot: TerminalSnapshot?
     private var needsSnapshotRefresh = true
     private var redrawScheduled = false
@@ -71,6 +73,9 @@ final class TerminalNSView: NSView {
 
         super.init(frame: .zero)
         wantsLayer = true
+        // macOS 14+ defaults NSView.clipsToBounds to false; without clipping, a view filling
+        // dirtyRect can paint over sibling split panes, headers, and dividers.
+        clipsToBounds = true
     }
 
     @available(*, unavailable)
@@ -82,11 +87,24 @@ final class TerminalNSView: NSView {
         session?.setDirtyObserver(nil)
     }
 
-    func attach(session: ProcessSession?, onRestartRequested: (() -> Void)? = nil) {
+    func attach(
+        session: ProcessSession?,
+        isFocusedPane: Bool = true,
+        onDidFocus: (() -> Void)? = nil,
+        onRestartRequested: (() -> Void)? = nil
+    ) {
+        self.onDidFocus = onDidFocus
         self.onRestartRequested = onRestartRequested
 
-        if self.session === session {
+        let sessionChanged = (self.session !== session)
+        let becameFocusedPane = isFocusedPane && !wasFocusedPane
+        wasFocusedPane = isFocusedPane
+
+        if !sessionChanged {
             syncTerminalSize()
+            if becameFocusedPane && window?.firstResponder !== self {
+                window?.makeFirstResponder(self)
+            }
             return
         }
 
@@ -104,8 +122,9 @@ final class TerminalNSView: NSView {
             syncTerminalSize()
             self.cachedSnapshot = session.snapshot()
             self.needsSnapshotRefresh = false
-            // Focus the newly selected terminal so typing or pressing Enter on an exited tab works immediately.
-            window?.makeFirstResponder(self)
+            if isFocusedPane {
+                window?.makeFirstResponder(self)
+            }
         } else {
             self.cachedSnapshot = nil
         }
@@ -169,6 +188,7 @@ final class TerminalNSView: NSView {
     override func becomeFirstResponder() -> Bool {
         isFocused = true
         needsDisplay = true
+        onDidFocus?()
         return true
     }
 
@@ -343,7 +363,8 @@ final class TerminalNSView: NSView {
     // MARK: - CoreText Rendering
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let drawRect = dirtyRect.intersection(bounds)
+        guard !drawRect.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
 
         let snapshot: TerminalSnapshot
         if let cached = cachedSnapshot {
@@ -355,20 +376,20 @@ final class TerminalNSView: NSView {
         } else {
             let bg = TerminalTheme.boringTomorrow.background
             context.setFillColor(Self.cgColor(bg))
-            context.fill(dirtyRect)
+            context.fill(drawRect)
             return
         }
 
-        // 1. Fill terminal default background.
+        // 1. Fill terminal default background (clamped to bounds).
         let defaultBgColor = Self.cgColor(snapshot.defaultBackground)
         context.setFillColor(defaultBgColor)
-        context.fill(dirtyRect)
+        context.fill(drawRect)
 
         // 2. Draw non-default cell backgrounds and selection highlights.
         let selectionColor = Self.cgColor(snapshot.selectionBackground)
         for (rowIndex, row) in snapshot.grid.enumerated() {
             let rowY = Self.verticalPadding + CGFloat(rowIndex) * cellHeight
-            if rowY + cellHeight < dirtyRect.minY || rowY > dirtyRect.maxY {
+            if rowY + cellHeight < drawRect.minY || rowY > drawRect.maxY {
                 continue
             }
 
@@ -426,7 +447,7 @@ final class TerminalNSView: NSView {
 
         for (rowIndex, row) in snapshot.grid.enumerated() {
             let rowY = Self.verticalPadding + CGFloat(rowIndex) * cellHeight
-            if rowY + cellHeight < dirtyRect.minY || rowY > dirtyRect.maxY {
+            if rowY + cellHeight < drawRect.minY || rowY > drawRect.maxY {
                 continue
             }
             let baselineY = rowY + fontAscent + 1

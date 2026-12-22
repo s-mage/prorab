@@ -1,0 +1,57 @@
+import AppKit
+import SwiftUI
+import VilicusCore
+
+// Entry point for a SwiftUI app on macOS:
+// https://developer.apple.com/documentation/swiftui/app
+// https://developer.apple.com/documentation/swiftui/nsapplicationdelegateadaptor
+@main
+struct VilicusApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var workspace = WorkspaceState(store: .default)
+    @State private var isSidebarVisible = true
+
+    var body: some Scene {
+        WindowGroup(VilicusInfo.appName) {
+            ContentView(workspace: workspace, isSidebarVisible: $isSidebarVisible)
+                .frame(minWidth: 720, minHeight: 460)
+        }
+        .defaultSize(width: 1200, height: 780)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Add Procfile…") {
+                    workspace.addProjects(urls: ProcfilePicker.pickFiles())
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Divider()
+
+                Button("Run All Projects") {
+                    workspace.runAllProjects()
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(workspace.projects.isEmpty)
+            }
+
+            CommandGroup(after: .toolbar) {
+                Button(isSidebarVisible ? "Hide Sidebar" : "Show Sidebar") {
+                    isSidebarVisible.toggle()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Ensure a normal macOS window with Dock icon and keyboard focus when launched from CLI or Finder.
+        // https://developer.apple.com/documentation/appkit/nsapplication/setactivationpolicy(_:)
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}

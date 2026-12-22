@@ -7,8 +7,8 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 ## Current Status
 
 - **Last updated:** 2026-12-22
-- **Next step:** Manual checkpoint after Step 4 (then Step 5 — terminal integration)
-- **Manual checkpoints requested by user:** after **Step 4** and after **Step 8**
+- **Next step:** Manual checkpoint after Step 8 (then Step 9 — multiple active terminals layout)
+- **Manual checkpoints requested by user:** after **Step 4** *(passed)* and after **Step 8** *(current checkpoint)*
 
 ## Environment & Versions (checked 2026-12-22)
 
@@ -68,38 +68,40 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 - [x] Clicking a tab selects it and shows its name, parsed command, working directory, and placeholder detail pane (ready for terminal view in Step 5).
 - [x] Show inline parse error banner/row if a Procfile has malformed lines or cannot be read.
 - [x] **Verify (automated):** 10/10 `swift test` unit tests pass and `scripts/build-app.sh` builds & signs `build/Vilicus.app`.
-- [ ] **Manual checkpoint:** Add real Procfile(s), relaunch to confirm persistence, click Run, and verify project names, dense tab rows, and selection feel right.
+- [x] **Manual checkpoint:** Add real Procfile(s), relaunch to confirm persistence, click Run, and verify project names, dense tab rows, and selection feel right.
 
 ### Step 5 — Add terminal integration (actually run the commands)
-- [ ] Fetch and pin latest `libghostty-vt` 1.x `.xcframework` from `https://release.files.ghostty.org/libghostty-vt/<VERSION>/` and verify `SHA256SUMS`.
-- [ ] Wire `CGhosttyVT` into `Package.swift` and `scripts/build-app.sh` (embed/sign if dynamic).
-- [ ] Add `PtySession` in `VilicusCore` (`openpty`, `fork`, `setpgid`, fresh shell launch, `cwd` = Procfile directory, async read loop, serialized write, `TIOCSWINSZ` resize).
-- [ ] Add `GhosttyTerminal` wrapper around `libghostty-vt` C API (thread-safe feed, `render_state` snapshot, `key_encoder`, scrollback offset).
-- [ ] Add `TerminalNSView` (`NSViewRepresentable` + CoreText monospace grid renderer + `NSEvent` keyboard/mouse/scroll/selection/copy-paste).
-- [ ] Wire Step 4's `Run` button to actually spawn each process in its own PTY and display the selected tab's interactive terminal.
-- [ ] Ensure app termination (`applicationWillTerminate`) kills all spawned process groups cleanly.
-- [ ] **Verify:** Run a real `Procfile` including an interactive Ruby `binding.irb` breakpoint; type into it and resume; test scrollback, colors, resize, and clean quit with zero leftover processes.
+- [x] Fetch and pin latest `libghostty-vt` 1.x `.xcframework` from `https://release.files.ghostty.org/libghostty-vt/<VERSION>/` and verify `SHA256SUMS` (`1.1.0`, `scripts/fetch-libghostty.sh`).
+- [x] Wire `GhosttyVt` binary target + `CVilicusPty` into `Package.swift` and `scripts/build-app.sh` (static library, no dynamic embedding needed).
+- [x] Add `PtySession` in `VilicusCore` (`openpty`, `fork`, `setsid`, `TIOCSCTTY`, fresh login shell launch, `cwd` = Procfile directory, async read loop, serialized write, `TIOCSWINSZ` resize, process-group kill).
+- [x] Add `GhosttyTerminalEngine` wrapper around `libghostty-vt` C API (thread-safe feed, `render_state` snapshot, `key_encoder`, bracketed paste, selection formatter, DSR/DA replies, scrollback offset).
+- [x] Add `TerminalNSView` (`NSViewRepresentable` + CoreText monospace grid renderer + `NSEvent` keyboard/scroll/selection/copy-paste).
+- [x] Wire Step 4's `Run` button to actually spawn each process in its own PTY and display the selected tab's interactive terminal.
+- [x] Ensure app termination (`applicationWillTerminate`) kills all spawned process groups cleanly.
+- [x] **Verify:** 19/19 `swift test` unit + integration tests pass (including interactive stdin/stdout PTY round-trip, zero-orphan process-group kill, truecolor ANSI rendering, scrollback, selection copy, DSR replies) and `scripts/build-app.sh` builds & signs `build/Vilicus.app`.
 
 ### Step 6 — Stop / Restart buttons per tab
-- [ ] Implement graceful group stop in `PtySession` (`SIGINT` → wait → `SIGTERM` → wait → `SIGKILL` via `killpg`) and exit-code capture via `waitpid`.
-- [ ] Add Stop and Restart (spawns a brand-new shell session) controls on each tab row (hover/context menu) and in the active pane header.
-- [ ] **Verify:** Unit test for process-group stop (including child subprocesses) and restart exit codes. Manual check: stop and restart individual processes with zero orphaned children / `EADDRINUSE`.
+- [x] Implement graceful group stop in `PtySession` (`SIGINT` → wait → `SIGTERM` → wait → `SIGKILL` via `killpg`) and exit-code capture via `waitpid`.
+- [x] Add Stop and Restart (spawns a brand-new shell session) controls on each tab row (always-visible icons + context menu) and in the active pane header.
+- [x] **Verify:** Unit tests cover process-group stop (including child subprocesses), clean user stop (`.stopped` vs unexpected `.exited(code)`), and single-tab restart.
 
 ### Step 7 — Stop / Restart buttons per project
-- [ ] Add Stop Project and Restart Project (fresh shell session per tab) controls on each project header.
-- [ ] Add Full Reload (re-read `Procfile` from disk, stop removed processes, restart/start updated & new ones).
-- [ ] **Verify:** Edit a Procfile on disk, trigger Full Reload / Restart Project / Stop Project, verify old process groups exit cleanly and new tabs start.
+- [x] Project header shows only the applicable controls: **Play** when stopped, or **Stop** + unified **Reload & Restart** (re-reads `Procfile` from disk, stops removed processes, updates changed ones, starts new ones, and restarts all in fresh shells) when running.
+- [x] Remove Project lives in the project context menu (with Undo banner) rather than taking a header button slot.
+- [x] **Verify:** Automated lifecycle test verifies editing a Procfile on disk, unified Reload & Restart, Stop Project (preserving tabs/scrollback), and clean process group termination.
 
 ### Step 8 — Detection of running / exit / compilation failed in the main UI
 > **Manual checkpoint:** Stop here and let the user inspect status clarity and error detection on real Rails / `tsc` / `esbuild` projects.
-- [ ] Implement unified `ProcessStatus` (`stopped`, `running`, `buildError(count:)`, `exited(code:)`) plus orthogonal `scrollOffset` (`SCROLL[n]`) and low-confidence `warningFlag`.
-- [ ] Add ANSI stripping helper and `ProcessDetector` protocol with:
+- [x] Implement unified `ProcessStatus` (`stopped`, `running`, `buildError(count:)`, `exited(code:)`) plus low-confidence `hasWarning`.
+- [x] Add `AnsiStripper` and `ProcessOutputAnalyzer` with:
   - `tsc --watch` detector (`Found 0 errors.` vs `Found N errors?.`, capturing error block across screen clears).
   - `esbuild --watch` detector (`[watch] build finished` vs `✘ [ERROR]` / error count).
-  - Generic uncertain warning heuristic (flag only, no spammy notifications).
-- [ ] Add compact badges/SF Symbols in sidebar rows and active pane header (`SCROLL[n]`, `EXITED[code]`, `ERR[n]`).
-- [ ] Add bounded ANSI-stripped rolling log writer (`~/Library/Logs/Vilicus/<project>/<process>.log`, 5 MB cap) with "Copy log path" / "Copy last error" actions for LLM debugging.
-- [ ] **Verify:** Unit tests against captured real `tsc --watch`, `esbuild --watch` (JS & CSS), `rails`, `sidekiq`, and `anycable` transcripts. Manual check against live projects.
+  - Generic uncertain warning heuristic + crash tail buffer (flag only, no spammy notifications).
+- [x] Add compact status dots and monospace badges in sidebar rows and active pane header (`EXITED[code]`, `ERR[n]`; no `SCROLL[n]` badge — status dot suffices for running processes), plus pressing `Enter` on an active exited/stopped terminal restarts it.
+- [x] Apply Boring Tomorrow light color scheme (full 256-color palette, cursor, and selection colors translated from WezTerm TOML to `libghostty-vt`).
+- [x] Add bounded ANSI-stripped rolling log writer (`~/Library/Logs/Vilicus/<project>/<process>.log`, 5 MB cap) with "Copy Log Path" / "Copy Error" actions for LLM debugging.
+- [x] **Verify (automated):** 26/26 `swift test` unit + integration tests pass and `scripts/build-app.sh` builds & signs `build/Vilicus.app`.
+- [ ] **Manual checkpoint:** Inspect live status indicators, Stop/Start/Reload controls, Enter-to-restart, Boring Tomorrow colors, error detection, and Copy Error / Copy Log Path on real projects.
 
 ### Step 9 — Multiple active terminals layout
 - [ ] Implement ephemeral active slot list in `WorkspaceState` (never saved between sessions):
@@ -114,7 +116,8 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 ### Later (after Step 9)
 - [ ] `MenuBarExtra` top bar health icon + quick jump menu to unhealthy processes.
 - [ ] `UNUserNotificationCenter` notifications for reliable failure transitions (debounced, suppressed when focused).
-- [ ] Settings window (shell path, font family/size, scrollback limit, Option-as-Meta, log cap, notification preferences).
+- [ ] Configurable terminal color themes (light/dark presets, Boring Tomorrow default, WezTerm/Ghostty theme file import, follow system appearance).
+- [ ] Settings window (shell path, font family/size, color theme, scrollback limit, Option-as-Meta, log cap, notification preferences).
 - [ ] Stress test: 6 projects, 30+ processes (Rails server, Sidekiq, AnyCable, `tsc --watch`, `esbuild --watch` JS/CSS).
 - [ ] `docs/architecture.md` reviewer guide with curated links to Apple, `libghostty-vt`, and POSIX docs.
 

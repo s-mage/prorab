@@ -14,9 +14,24 @@ let package = Package(
         .executable(name: "Vilicus", targets: ["VilicusApp"])
     ],
     targets: [
+        // Prebuilt universal macOS static library + C headers for libghostty-vt.
+        // Run ./scripts/fetch-libghostty.sh to download and verify SHA-256.
+        // https://lib.ghostty.org/vt/
+        .binaryTarget(
+            name: "GhosttyVt",
+            path: "Vendor/ghostty-vt.xcframework"
+        ),
+        // Tiny async-signal-safe C wrapper for POSIX openpty + fork + setsid + TIOCSCTTY + execve.
+        // Swift marks fork() unavailable on macOS because Swift runtime calls are not fork-safe.
+        .target(
+            name: "CVilicusPty",
+            path: "Sources/CVilicusPty",
+            publicHeadersPath: "include"
+        ),
         // Pure Swift core logic (no SwiftUI/AppKit) so it stays fast to test and easy to review.
         .target(
             name: "VilicusCore",
+            dependencies: ["GhosttyVt", "CVilicusPty"],
             path: "Sources/VilicusCore"
         ),
         .testTarget(

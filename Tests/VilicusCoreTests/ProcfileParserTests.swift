@@ -50,7 +50,7 @@ import Testing
         encoding: .utf8
     )
 
-    let state = WorkspaceState()
+    let state = WorkspaceState(spawnsProcesses: false)
     let project = try #require(state.addProject(url: procfileURL))
     state.runProject(id: project.id)
 

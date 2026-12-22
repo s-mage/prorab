@@ -1,0 +1,634 @@
+import AppKit
+import CoreText
+import Foundation
+import VilicusCore
+
+/// Native AppKit terminal view backed by `libghostty-vt` snapshots and CoreText rendering.
+///
+/// Key Apple API references:
+/// - NSView / NSResponder: https://developer.apple.com/documentation/appkit/nsview
+/// - CoreText CTFont / CTLine: https://developer.apple.com/documentation/coretext
+final class TerminalNSView: NSView {
+    private static let horizontalPadding: CGFloat = 10
+    private static let verticalPadding: CGFloat = 8
+    private static let redrawInterval: TimeInterval = 1.0 / 60.0
+
+    private let regularFont: NSFont
+    private let boldFont: NSFont
+    private let italicFont: NSFont
+    private let boldItalicFont: NSFont
+
+    private let cellWidth: CGFloat
+    private let cellHeight: CGFloat
+    private let fontAscent: CGFloat
+    private let fontDescent: CGFloat
+
+    private var session: ProcessSession?
+    private var onRestartRequested: (() -> Void)?
+    private var cachedSnapshot: TerminalSnapshot?
+    private var needsSnapshotRefresh = true
+    private var redrawScheduled = false
+    private var isFocused = false
+
+    // Fractional trackpad scroll accumulator so two-finger scrolling feels smooth.
+    private var scrollPixelRemainder: CGFloat = 0
+
+    // Click-and-drag selection anchor in viewport cell coordinates.
+    private var selectionAnchor: (col: Int, row: Int)?
+    private var didDragSelection = false
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override var isOpaque: Bool { true }
+
+    init(fontSize: CGFloat = 12.5) {
+        let base = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        let bold = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
+        let manager = NSFontManager.shared
+        let italic = manager.convert(base, toHaveTrait: .italicFontMask)
+        let boldItalic = manager.convert(bold, toHaveTrait: .italicFontMask)
+
+        self.regularFont = base
+        self.boldFont = bold
+        self.italicFont = italic
+        self.boldItalicFont = boldItalic
+
+        let ctFont = base as CTFont
+        let ascent = CTFontGetAscent(ctFont)
+        let descent = CTFontGetDescent(ctFont)
+        let leading = CTFontGetLeading(ctFont)
+
+        var glyph = CGGlyph()
+        var char: UniChar = 0x4D // 'M'
+        var advance = CGSize.zero
+        CTFontGetGlyphsForCharacters(ctFont, &char, &glyph, 1)
+        CTFontGetAdvancesForGlyphs(ctFont, .horizontal, &glyph, &advance, 1)
+
+        self.fontAscent = ceil(ascent)
+        self.fontDescent = ceil(descent)
+        self.cellWidth = max(6, ceil(advance.width))
+        self.cellHeight = max(12, ceil(ascent + descent + leading + 2))
+
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    deinit {
+        session?.setDirtyObserver(nil)
+    }
+
+    func attach(session: ProcessSession?, onRestartRequested: (() -> Void)? = nil) {
+        self.onRestartRequested = onRestartRequested
+
+        if self.session === session {
+            syncTerminalSize()
+            return
+        }
+
+        self.session?.setDirtyObserver(nil)
+        self.session = session
+        self.selectionAnchor = nil
+        self.scrollPixelRemainder = 0
+
+        if let session {
+            session.setDirtyObserver { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.markDirty()
+                }
+            }
+            syncTerminalSize()
+            self.cachedSnapshot = session.snapshot()
+            self.needsSnapshotRefresh = false
+            // Focus the newly selected terminal so typing or pressing Enter on an exited tab works immediately.
+            window?.makeFirstResponder(self)
+        } else {
+            self.cachedSnapshot = nil
+        }
+
+        needsDisplay = true
+    }
+
+    // MARK: - Layout & Resize
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncTerminalSize()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncTerminalSize()
+        markDirty()
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .iBeam)
+    }
+
+    private func syncTerminalSize() {
+        guard let session else { return }
+        let usableWidth = max(cellWidth, bounds.width - Self.horizontalPadding * 2)
+        let usableHeight = max(cellHeight, bounds.height - Self.verticalPadding * 2)
+        let cols = UInt16(max(10, min(500, Int(floor(usableWidth / cellWidth)))))
+        let rows = UInt16(max(2, min(200, Int(floor(usableHeight / cellHeight)))))
+
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let cellWpx = UInt32(max(1, round(cellWidth * scale)))
+        let cellHpx = UInt32(max(1, round(cellHeight * scale)))
+
+        session.resize(cols: cols, rows: rows, cellWidthPx: cellWpx, cellHeightPx: cellHpx)
+    }
+
+    // MARK: - Coalesced 60 Hz Redraw
+
+    private func markDirty() {
+        needsSnapshotRefresh = true
+        guard !redrawScheduled else { return }
+        redrawScheduled = true
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.redrawInterval) { [weak self] in
+            guard let self else { return }
+            self.redrawScheduled = false
+            if self.needsSnapshotRefresh {
+                self.needsSnapshotRefresh = false
+                if let session = self.session {
+                    self.cachedSnapshot = session.snapshot()
+                }
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    // MARK: - Focus
+
+    override func becomeFirstResponder() -> Bool {
+        isFocused = true
+        needsDisplay = true
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        isFocused = false
+        needsDisplay = true
+        return true
+    }
+
+    // MARK: - Keyboard Input
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        // Command shortcuts handled directly by the terminal view.
+        if mods == .command {
+            if chars == "c" {
+                copySelection()
+                return true
+            }
+            if chars == "v" {
+                pasteFromClipboard()
+                return true
+            }
+            // Let all other Cmd shortcuts (Cmd+O, Cmd+Q, Cmd+Shift+R, etc.) reach the menu bar.
+            return false
+        }
+
+        // Route Ctrl+<key> (like Ctrl+C, Ctrl+D, Ctrl+L) directly to the terminal so macOS
+        // doesn't beep or swallow them as system shortcuts.
+        if mods.contains(.control) && !mods.contains(.command) {
+            keyDown(with: event)
+            return true
+        }
+
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard let session else { return }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        // Pressing Enter on an exited or stopped tab restarts the process immediately.
+        if !session.isRunning && flags.isEmpty && (event.keyCode == 0x24 || event.keyCode == 0x4C) {
+            if let onRestartRequested {
+                onRestartRequested()
+            } else {
+                session.restart()
+            }
+            return
+        }
+
+        // Shift+PageUp / Shift+PageDown scrolls the local viewport.
+        if flags == .shift {
+            if event.keyCode == 0x74 { // PageUp
+                let page = max(1, (cachedSnapshot?.rows ?? 24) - 2)
+                session.scroll(deltaRows: -page)
+                markDirty()
+                return
+            }
+            if event.keyCode == 0x79 { // PageDown
+                let page = max(1, (cachedSnapshot?.rows ?? 24) - 2)
+                session.scroll(deltaRows: page)
+                markDirty()
+                return
+            }
+        }
+
+        var termMods = TerminalKeyModifiers()
+        if flags.contains(.shift) { termMods.insert(.shift) }
+        if flags.contains(.control) { termMods.insert(.control) }
+        if flags.contains(.option) { termMods.insert(.option) }
+        if flags.contains(.command) { termMods.insert(.command) }
+        if flags.contains(.capsLock) { termMods.insert(.capsLock) }
+
+        session.sendKey(
+            macKeyCode: event.keyCode,
+            modifiers: termMods,
+            characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            isRepeat: event.isARepeat
+        )
+    }
+
+    @objc func copy(_ sender: Any?) {
+        copySelection()
+    }
+
+    @objc func paste(_ sender: Any?) {
+        pasteFromClipboard()
+    }
+
+    private func copySelection() {
+        guard let text = session?.selectedText(), !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func pasteFromClipboard() {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        session?.sendPaste(text)
+    }
+
+    // MARK: - Mouse & Scroll
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let session else { return }
+
+        if event.hasPreciseScrollingDeltas {
+            scrollPixelRemainder += event.scrollingDeltaY
+            let rowsDelta = Int(truncating: NSNumber(value: scrollPixelRemainder / cellHeight))
+            if rowsDelta != 0 {
+                scrollPixelRemainder -= CGFloat(rowsDelta) * cellHeight
+                // Positive scrollingDeltaY (two fingers pushing content down) scrolls UP into history (negative delta).
+                session.scroll(deltaRows: -rowsDelta)
+                markDirty()
+            }
+        } else {
+            let lines = Int(round(event.scrollingDeltaY))
+            if lines != 0 {
+                session.scroll(deltaRows: -lines)
+                markDirty()
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        guard let session else { return }
+
+        let point = convert(event.locationInWindow, from: nil)
+        let cell = cellCoordinate(for: point)
+        selectionAnchor = cell
+        didDragSelection = false
+        session.clearSelection()
+        markDirty()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let session, let anchor = selectionAnchor else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let current = cellCoordinate(for: point)
+        didDragSelection = true
+        session.setSelection(startCol: anchor.col, startRow: anchor.row, endCol: current.col, endRow: current.row)
+        markDirty()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if !didDragSelection {
+            session?.clearSelection()
+        }
+        selectionAnchor = nil
+        didDragSelection = false
+    }
+
+    private func cellCoordinate(for viewPoint: NSPoint) -> (col: Int, row: Int) {
+        let maxCol = max(0, (cachedSnapshot?.cols ?? 1) - 1)
+        let maxRow = max(0, (cachedSnapshot?.rows ?? 1) - 1)
+        let col = Int(floor((viewPoint.x - Self.horizontalPadding) / cellWidth))
+        let row = Int(floor((viewPoint.y - Self.verticalPadding) / cellHeight))
+        return (
+            col: max(0, min(maxCol, col)),
+            row: max(0, min(maxRow, row))
+        )
+    }
+
+    // MARK: - CoreText Rendering
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+
+        let snapshot: TerminalSnapshot
+        if let cached = cachedSnapshot {
+            snapshot = cached
+        } else if let session {
+            let fresh = session.snapshot()
+            cachedSnapshot = fresh
+            snapshot = fresh
+        } else {
+            let bg = TerminalTheme.boringTomorrow.background
+            context.setFillColor(Self.cgColor(bg))
+            context.fill(dirtyRect)
+            return
+        }
+
+        // 1. Fill terminal default background.
+        let defaultBgColor = Self.cgColor(snapshot.defaultBackground)
+        context.setFillColor(defaultBgColor)
+        context.fill(dirtyRect)
+
+        // 2. Draw non-default cell backgrounds and selection highlights.
+        let selectionColor = Self.cgColor(snapshot.selectionBackground)
+        for (rowIndex, row) in snapshot.grid.enumerated() {
+            let rowY = Self.verticalPadding + CGFloat(rowIndex) * cellHeight
+            if rowY + cellHeight < dirtyRect.minY || rowY > dirtyRect.maxY {
+                continue
+            }
+
+            var col = 0
+            while col < row.count {
+                let cell = row[col]
+                let needsBg = cell.style.background != snapshot.defaultBackground
+                let isSelected = cell.style.isSelected
+
+                if !needsBg && !isSelected {
+                    col += 1
+                    continue
+                }
+
+                // Coalesce adjacent cells with identical background & selection state.
+                let startCol = col
+                let bg = cell.style.background
+                col += 1
+                while col < row.count
+                    && row[col].style.background == bg
+                    && row[col].style.isSelected == isSelected
+                {
+                    col += 1
+                }
+
+                let rect = CGRect(
+                    x: Self.horizontalPadding + CGFloat(startCol) * cellWidth,
+                    y: rowY,
+                    width: CGFloat(col - startCol) * cellWidth,
+                    height: cellHeight
+                )
+                if needsBg {
+                    context.setFillColor(Self.cgColor(bg))
+                    context.fill(rect)
+                }
+                if isSelected {
+                    context.setFillColor(selectionColor)
+                    context.fill(rect)
+                }
+            }
+        }
+
+        // 3. Draw cursor background (for block cursor, before text so cursor character stays legible).
+        if snapshot.cursor.isVisible {
+            drawCursor(snapshot.cursor, in: context)
+        }
+
+        // 4. Draw text runs using CoreText (flip text matrix because NSView is flipped).
+        context.saveGState()
+        context.textMatrix = CGAffineTransform(scaleX: 1.0, y: -1.0)
+        context.setShouldAntialias(true)
+        context.setAllowsFontSmoothing(true)
+
+        let blockCursorActive = isFocused && snapshot.cursor.isVisible && snapshot.cursor.style == .block
+
+        for (rowIndex, row) in snapshot.grid.enumerated() {
+            let rowY = Self.verticalPadding + CGFloat(rowIndex) * cellHeight
+            if rowY + cellHeight < dirtyRect.minY || rowY > dirtyRect.maxY {
+                continue
+            }
+            let baselineY = rowY + fontAscent + 1
+            let cursorColInRow = (blockCursorActive && rowIndex == snapshot.cursor.y) ? snapshot.cursor.x : -1
+
+            var col = 0
+            while col < row.count {
+                let cell = row[col]
+                if cell.width == 0 || cell.text.isEmpty || cell.text == " " || cell.style.isInvisible {
+                    col += 1
+                    continue
+                }
+
+                // Draw the character under a focused block cursor in the theme's cursor foreground color.
+                if col == cursorColInRow {
+                    let invertedStyle = TerminalCellStyle(
+                        foreground: snapshot.cursorForeground,
+                        background: cell.style.background,
+                        isBold: cell.style.isBold,
+                        isItalic: cell.style.isItalic,
+                        isFaint: false,
+                        isUnderline: cell.style.isUnderline,
+                        isStrikethrough: cell.style.isStrikethrough,
+                        isInvisible: false,
+                        isSelected: false
+                    )
+                    drawRun(
+                        cell.text,
+                        style: invertedStyle,
+                        x: Self.horizontalPadding + CGFloat(col) * cellWidth,
+                        baselineY: baselineY,
+                        rowY: rowY,
+                        cellSpan: max(1, cell.width),
+                        in: context
+                    )
+                    col += max(1, cell.width)
+                    continue
+                }
+
+                // Batch contiguous single-width ASCII characters sharing the exact same style.
+                if cell.width == 1 && Self.isSimpleAscii(cell.text) {
+                    let startCol = col
+                    let style = cell.style
+                    var run = cell.text
+                    col += 1
+
+                    while col < row.count && col != cursorColInRow {
+                        let next = row[col]
+                        if next.width == 1
+                            && next.style == style
+                            && !next.style.isInvisible
+                            && (next.text.isEmpty || next.text == " " || Self.isSimpleAscii(next.text))
+                        {
+                            run.append(next.text.isEmpty ? " " : next.text)
+                            col += 1
+                        } else {
+                            break
+                        }
+                    }
+
+                    // Trim trailing spaces from the run so we don't needlessly render trailing blanks.
+                    while run.last == " " {
+                        run.removeLast()
+                    }
+                    if !run.isEmpty {
+                        let effectiveStyle = style.isSelected
+                            ? TerminalCellStyle(
+                                foreground: snapshot.selectionForeground,
+                                background: style.background,
+                                isBold: style.isBold,
+                                isItalic: style.isItalic,
+                                isFaint: style.isFaint,
+                                isUnderline: style.isUnderline,
+                                isStrikethrough: style.isStrikethrough,
+                                isInvisible: style.isInvisible,
+                                isSelected: true
+                            )
+                            : style
+                        drawRun(
+                            run,
+                            style: effectiveStyle,
+                            x: Self.horizontalPadding + CGFloat(startCol) * cellWidth,
+                            baselineY: baselineY,
+                            rowY: rowY,
+                            cellSpan: run.count,
+                            in: context
+                        )
+                    }
+                } else {
+                    // Draw non-ASCII / grapheme clusters / wide glyphs at exact cell grid origin.
+                    let effectiveStyle = cell.style.isSelected
+                        ? TerminalCellStyle(
+                            foreground: snapshot.selectionForeground,
+                            background: cell.style.background,
+                            isBold: cell.style.isBold,
+                            isItalic: cell.style.isItalic,
+                            isFaint: cell.style.isFaint,
+                            isUnderline: cell.style.isUnderline,
+                            isStrikethrough: cell.style.isStrikethrough,
+                            isInvisible: cell.style.isInvisible,
+                            isSelected: true
+                        )
+                        : cell.style
+                    drawRun(
+                        cell.text,
+                        style: effectiveStyle,
+                        x: Self.horizontalPadding + CGFloat(col) * cellWidth,
+                        baselineY: baselineY,
+                        rowY: rowY,
+                        cellSpan: max(1, cell.width),
+                        in: context
+                    )
+                    col += max(1, cell.width)
+                }
+            }
+        }
+
+        context.restoreGState()
+    }
+
+    private func drawRun(
+        _ text: String,
+        style: TerminalCellStyle,
+        x: CGFloat,
+        baselineY: CGFloat,
+        rowY: CGFloat,
+        cellSpan: Int,
+        in context: CGContext
+    ) {
+        let font = fontForStyle(style)
+        let alpha: CGFloat = style.isFaint ? 0.6 : 1.0
+        let fgColor = Self.cgColor(style.foreground, alpha: alpha)
+
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor(cgColor: fgColor) ?? NSColor.white
+        ]
+        let attrString = NSAttributedString(string: text, attributes: attributes)
+        let line = CTLineCreateWithAttributedString(attrString)
+
+        context.textPosition = CGPoint(x: x, y: baselineY)
+        CTLineDraw(line, context)
+
+        let spanWidth = CGFloat(cellSpan) * cellWidth
+        if style.isUnderline {
+            context.setFillColor(fgColor)
+            context.fill(CGRect(x: x, y: baselineY + 2, width: spanWidth, height: 1))
+        }
+        if style.isStrikethrough {
+            context.setFillColor(fgColor)
+            context.fill(CGRect(x: x, y: rowY + cellHeight * 0.5, width: spanWidth, height: 1))
+        }
+    }
+
+    private func drawCursor(_ cursor: TerminalCursor, in context: CGContext) {
+        let x = Self.horizontalPadding + CGFloat(cursor.x) * cellWidth
+        let y = Self.verticalPadding + CGFloat(cursor.y) * cellHeight
+        let cellRect = CGRect(x: x, y: y, width: cellWidth, height: cellHeight)
+        let color = Self.cgColor(cursor.color, alpha: isFocused ? 0.85 : 0.45)
+
+        if !isFocused {
+            context.setStrokeColor(color)
+            context.setLineWidth(1)
+            context.stroke(cellRect.insetBy(dx: 0.5, dy: 0.5))
+            return
+        }
+
+        context.setFillColor(color)
+        switch cursor.style {
+        case .block:
+            context.fill(cellRect)
+        case .hollowBlock:
+            context.setStrokeColor(color)
+            context.setLineWidth(1)
+            context.stroke(cellRect.insetBy(dx: 0.5, dy: 0.5))
+        case .bar:
+            context.fill(CGRect(x: x, y: y, width: 2, height: cellHeight))
+        case .underline:
+            context.fill(CGRect(x: x, y: y + cellHeight - 2, width: cellWidth, height: 2))
+        }
+    }
+
+    private func fontForStyle(_ style: TerminalCellStyle) -> NSFont {
+        switch (style.isBold, style.isItalic) {
+        case (true, true): return boldItalicFont
+        case (true, false): return boldFont
+        case (false, true): return italicFont
+        case (false, false): return regularFont
+        }
+    }
+
+    private static func isSimpleAscii(_ text: String) -> Bool {
+        guard text.utf8.count == 1, let byte = text.utf8.first else { return false }
+        return byte >= 0x20 && byte <= 0x7E
+    }
+
+    private static func cgColor(_ rgb: TerminalRGB, alpha: CGFloat = 1.0) -> CGColor {
+        CGColor(
+            srgbRed: CGFloat(rgb.r) / 255.0,
+            green: CGFloat(rgb.g) / 255.0,
+            blue: CGFloat(rgb.b) / 255.0,
+            alpha: alpha
+        )
+    }
+}

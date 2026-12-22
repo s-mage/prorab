@@ -77,7 +77,7 @@ private func makeTempStoreURL() throws -> URL {
     try "web: bin/rails s\n".write(to: procfileURL, atomically: true, encoding: .utf8)
 
     let store = SavedProjectsStore(storageURL: dir.appendingPathComponent("projects.json"))
-    let state = WorkspaceState(store: store)
+    let state = WorkspaceState(store: store, spawnsProcesses: false)
     let project = try #require(state.addProject(url: procfileURL))
     state.runProject(id: project.id)
     #expect(state.selectedDetails()?.entry.name == "web")

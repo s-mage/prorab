@@ -30,6 +30,7 @@ public struct RemovedProjectSnapshot: Equatable, Sendable {
 public final class WorkspaceState {
     public private(set) var projects: [ProjectEntry] = []
     public private(set) var loadedProcesses: [UUID: [ProcfileEntry]] = [:]
+    public private(set) var sessions: [ProcessSelection: ProcessSession] = [:]
     public private(set) var parseIssues: [UUID: [ProcfileIssue]] = [:]
     public private(set) var loadErrors: [UUID: String] = [:]
     public private(set) var lastRemovedProject: RemovedProjectSnapshot?
@@ -37,9 +38,21 @@ public final class WorkspaceState {
     public var storageError: String?
 
     private let store: SavedProjectsStore?
+    private let spawnsProcesses: Bool
+    private let shell: String
+    private let logsDirectory: URL?
 
-    public init(store: SavedProjectsStore? = nil, projects: [ProjectEntry] = []) {
+    public init(
+        store: SavedProjectsStore? = nil,
+        projects: [ProjectEntry] = [],
+        spawnsProcesses: Bool = true,
+        shell: String = PtySession.defaultShell(),
+        logsDirectory: URL? = RollingLogWriter.defaultLogsDirectory
+    ) {
         self.store = store
+        self.spawnsProcesses = spawnsProcesses
+        self.shell = shell
+        self.logsDirectory = logsDirectory
         if let store, projects.isEmpty {
             do {
                 self.projects = try store.load()
@@ -51,6 +64,8 @@ public final class WorkspaceState {
             self.projects = projects
         }
     }
+
+    // MARK: - Project List
 
     /// Adds a Procfile URL unless an entry with the same standardized path is already present.
     @discardableResult
@@ -91,6 +106,7 @@ public final class WorkspaceState {
             previousSelection: savedSelection
         )
 
+        teardownProjectSessions(id: id)
         loadedProcesses[id] = nil
         parseIssues[id] = nil
         loadErrors[id] = nil
@@ -128,36 +144,146 @@ public final class WorkspaceState {
         lastRemovedProject = nil
     }
 
-    /// Parses the project's Procfile and populates its tabs in the sidebar.
-    /// In Step 5 this will also launch each parsed command in an interactive PTY.
+    // MARK: - Project Lifecycle (Run / Stop / Reload & Restart)
+
+    /// Re-reads the project's Procfile from disk, syncs its tabs, and starts any stopped or new
+    /// processes (leaving already-running unchanged processes untouched).
     public func runProject(id: UUID) {
-        guard let project = projects.first(where: { $0.id == id }) else {
-            return
-        }
-
-        do {
-            let result = try ProcfileParser.parse(contentsOf: project.procfileURL)
-            loadedProcesses[id] = result.entries
-            parseIssues[id] = result.issues
-            loadErrors[id] = nil
-
-            let selectionIsValidInProject = selectedProcess.map { selection in
-                selection.projectID == id && result.entries.contains(where: { $0.id == selection.entryID })
-            } ?? false
-
-            if selectedProcess == nil || (selectedProcess?.projectID == id && !selectionIsValidInProject) {
-                selectedProcess = result.entries.first.map {
-                    ProcessSelection(projectID: id, entryID: $0.id)
-                }
-            }
-        } catch {
-            loadErrors[id] = "Failed to read \(project.fileName): \(error.localizedDescription)"
-        }
+        syncProjectFromDisk(id: id, restartUnchanged: false)
     }
 
     public func runAllProjects() {
         for project in projects {
             runProject(id: project.id)
+        }
+    }
+
+    public func stopAllProjects() {
+        for project in projects {
+            stopProject(id: project.id)
+        }
+    }
+
+    /// Gracefully stops all running processes in the project while keeping tabs & scrollback visible.
+    public func stopProject(id: UUID) {
+        for (selection, session) in sessions where selection.projectID == id {
+            if session.isRunning {
+                session.stop()
+            }
+        }
+    }
+
+    /// Re-reads the `Procfile` from disk, stops & removes deleted processes, updates changed commands,
+    /// and restarts every process in the project inside a brand-new login shell session.
+    public func restartProject(id: UUID) {
+        syncProjectFromDisk(id: id, restartUnchanged: true)
+    }
+
+    /// Alias kept for callers/tests referencing full reload — re-reads Procfile and restarts all tabs.
+    public func reloadProject(id: UUID) {
+        syncProjectFromDisk(id: id, restartUnchanged: true)
+    }
+
+    private func syncProjectFromDisk(id: UUID, restartUnchanged: Bool) {
+        guard let project = projects.first(where: { $0.id == id }) else { return }
+
+        do {
+            let result = try ProcfileParser.parse(contentsOf: project.procfileURL)
+            let previousEntriesByID = Dictionary(
+                uniqueKeysWithValues: (loadedProcesses[id] ?? []).map { ($0.id, $0) }
+            )
+            let newIDs = Set(result.entries.map(\.id))
+
+            // 1. Stop and remove sessions for processes removed from the Procfile.
+            for (selection, session) in sessions where selection.projectID == id && !newIDs.contains(selection.entryID) {
+                session.stop()
+                session.closeLog()
+                sessions[selection] = nil
+            }
+
+            loadedProcesses[id] = result.entries
+            parseIssues[id] = result.issues
+            loadErrors[id] = nil
+
+            // 2. Start new entries, replace changed entries, and optionally restart unchanged ones.
+            if spawnsProcesses {
+                for entry in result.entries {
+                    let selection = ProcessSelection(projectID: id, entryID: entry.id)
+                    let oldEntry = previousEntriesByID[entry.id]
+
+                    if let existingSession = sessions[selection] {
+                        if oldEntry?.command != entry.command {
+                            existingSession.stop()
+                            existingSession.closeLog()
+                            sessions[selection] = nil
+                            createAndStartSession(project: project, entry: entry)
+                        } else if restartUnchanged {
+                            existingSession.restart(shell: shell)
+                        } else if !existingSession.isRunning {
+                            existingSession.start(shell: shell)
+                        }
+                    } else {
+                        createAndStartSession(project: project, entry: entry)
+                    }
+                }
+            }
+
+            ensureSelection(in: id, entries: result.entries)
+        } catch {
+            loadErrors[id] = "Failed to read \(project.fileName): \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Per-Tab Lifecycle (Step 6)
+
+    public func stopProcess(selection: ProcessSelection) {
+        sessions[selection]?.stop()
+    }
+
+    public func restartProcess(selection: ProcessSelection) {
+        guard let project = projects.first(where: { $0.id == selection.projectID }),
+              let entry = loadedProcesses[project.id]?.first(where: { $0.id == selection.entryID })
+        else {
+            return
+        }
+
+        if let existing = sessions[selection] {
+            existing.restart(shell: shell)
+        } else if spawnsProcesses {
+            createAndStartSession(project: project, entry: entry)
+        }
+    }
+
+    // MARK: - Queries & Shutdown
+
+    public func session(for selection: ProcessSelection) -> ProcessSession? {
+        sessions[selection]
+    }
+
+    public func status(for selection: ProcessSelection) -> ProcessStatus {
+        sessions[selection]?.status ?? .stopped
+    }
+
+    public var hasAnyRunningProcess: Bool {
+        sessions.values.contains(where: \.isRunning)
+    }
+
+    public var allProjectsRunning: Bool {
+        !projects.isEmpty && projects.allSatisfy { allProcessesRunning(in: $0.id) }
+    }
+
+    public func hasRunningProcess(in projectID: UUID) -> Bool {
+        sessions.contains { key, session in
+            key.projectID == projectID && session.isRunning
+        }
+    }
+
+    public func allProcessesRunning(in projectID: UUID) -> Bool {
+        guard let entries = loadedProcesses[projectID], !entries.isEmpty else {
+            return false
+        }
+        return entries.allSatisfy { entry in
+            sessions[ProcessSelection(projectID: projectID, entryID: entry.id)]?.isRunning == true
         }
     }
 
@@ -169,6 +295,56 @@ public final class WorkspaceState {
             return nil
         }
         return (project, entry)
+    }
+
+    /// Synchronously stops every running process group across all projects.
+    /// Called from `applicationWillTerminate` so quitting Vilicus leaves zero orphan processes.
+    public func stopAllProcessesSynchronously() {
+        for session in sessions.values {
+            session.stopSynchronously()
+            session.closeLog()
+        }
+        sessions.removeAll()
+    }
+
+    // MARK: - Private Helpers
+
+    private func createAndStartSession(project: ProjectEntry, entry: ProcfileEntry) {
+        let selection = ProcessSelection(projectID: project.id, entryID: entry.id)
+        do {
+            let session = try ProcessSession(
+                id: selection,
+                projectName: project.displayName,
+                entry: entry,
+                workingDirectory: project.workingDirectory,
+                logsDirectory: logsDirectory
+            )
+            sessions[selection] = session
+            session.start(shell: shell)
+        } catch {
+            loadErrors[project.id] = "Failed to initialize terminal for \(entry.name): \(error.localizedDescription)"
+        }
+    }
+
+    private func teardownProjectSessions(id: UUID) {
+        let matchingKeys = sessions.keys.filter { $0.projectID == id }
+        for key in matchingKeys {
+            sessions[key]?.stop()
+            sessions[key]?.closeLog()
+            sessions[key] = nil
+        }
+    }
+
+    private func ensureSelection(in projectID: UUID, entries: [ProcfileEntry]) {
+        let selectionIsValidInProject = selectedProcess.map { selection in
+            selection.projectID == projectID && entries.contains(where: { $0.id == selection.entryID })
+        } ?? false
+
+        if selectedProcess == nil || (selectedProcess?.projectID == projectID && !selectionIsValidInProject) {
+            selectedProcess = entries.first.map {
+                ProcessSelection(projectID: projectID, entryID: $0.id)
+            }
+        }
     }
 
     private func appendIfUnique(url: URL) -> ProjectEntry? {

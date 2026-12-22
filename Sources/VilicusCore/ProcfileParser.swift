@@ -8,9 +8,10 @@ public struct ProcfileEntry: Identifiable, Equatable, Sendable {
     /// 1-based line number in the source Procfile.
     public let lineNumber: Int
 
-    public init(name: String, command: String, lineNumber: Int) {
-        // Include lineNumber so duplicate names still have distinct SwiftUI list identities.
-        self.id = "\(lineNumber):\(name)"
+    public init(name: String, command: String, lineNumber: Int, occurrence: Int = 1) {
+        // Stable identity across line-number edits (e.g. adding comments above a process).
+        // Duplicate names get a `#2`, `#3` suffix so SwiftUI list rows stay unique.
+        self.id = occurrence <= 1 ? name : "\(name)#\(occurrence)"
         self.name = name
         self.command = command
         self.lineNumber = lineNumber
@@ -57,7 +58,7 @@ public enum ProcfileParser {
 
         var entries: [ProcfileEntry] = []
         var issues: [ProcfileIssue] = []
-        var seenNames = Set<String>()
+        var nameCounts: [String: Int] = [:]
 
         for (index, rawLine) in normalized.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             let lineNumber = index + 1
@@ -104,7 +105,9 @@ public enum ProcfileParser {
                 continue
             }
 
-            if !seenNames.insert(name).inserted {
+            let occurrence = (nameCounts[name] ?? 0) + 1
+            nameCounts[name] = occurrence
+            if occurrence > 1 {
                 issues.append(
                     ProcfileIssue(
                         lineNumber: lineNumber,
@@ -114,7 +117,14 @@ public enum ProcfileParser {
                 )
             }
 
-            entries.append(ProcfileEntry(name: name, command: command, lineNumber: lineNumber))
+            entries.append(
+                ProcfileEntry(
+                    name: name,
+                    command: command,
+                    lineNumber: lineNumber,
+                    occurrence: occurrence
+                )
+            )
         }
 
         return ProcfileParseResult(entries: entries, issues: issues)

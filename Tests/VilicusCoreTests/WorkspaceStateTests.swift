@@ -33,3 +33,129 @@ import Testing
     #expect(state.projects.first?.id == first?.id)
     #expect(state.lastRemovedProject == nil)
 }
+
+@MainActor
+@Test func runProjectSpawnsLiveInteractiveTerminalSessions() async throws {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vilicus-live-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let procfileURL = dir.appendingPathComponent("Procfile.dev")
+    try "echoer: printf 'BOOT_OK\\n'; read x; printf 'REPLY:%s\\n' \"$x\"\n".write(
+        to: procfileURL,
+        atomically: true,
+        encoding: .utf8
+    )
+
+    let state = WorkspaceState(spawnsProcesses: true, shell: "/bin/sh", logsDirectory: dir)
+    defer { state.stopAllProcessesSynchronously() }
+
+    let project = try #require(state.addProject(url: procfileURL))
+    state.runProject(id: project.id)
+
+    let selection = try #require(state.selectedProcess)
+    let session = try #require(state.session(for: selection))
+
+    // Wait for BOOT_OK to appear in libghostty-vt's rendered snapshot.
+    let deadline1 = Date().addingTimeInterval(4)
+    var sawBoot = false
+    while Date() < deadline1 {
+        let text = session.snapshot().grid
+            .map { row in row.map { $0.text.isEmpty ? " " : $0.text }.joined() }
+            .joined(separator: "\n")
+        if text.contains("BOOT_OK") {
+            sawBoot = true
+            break
+        }
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(sawBoot == true)
+
+    // Type input into the live terminal via paste/key encoding and verify output + exit.
+    session.sendPaste("hello-vilicus\n")
+
+    let deadline2 = Date().addingTimeInterval(4)
+    var sawReply = false
+    while Date() < deadline2 {
+        let text = session.snapshot().grid
+            .map { row in row.map { $0.text.isEmpty ? " " : $0.text }.joined() }
+            .joined(separator: "\n")
+        if text.contains("REPLY:hello-vilicus") && !session.isRunning {
+            sawReply = true
+            break
+        }
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(sawReply == true)
+    #expect(session.status == .exited(code: 0))
+    #expect(session.logFileURL != nil)
+}
+
+@MainActor
+@Test func stopRestartAndFullReloadManageProcessLifecycle() async throws {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vilicus-lifecycle-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let procfileURL = dir.appendingPathComponent("Procfile")
+    try "a: sleep 30\nb: sleep 30\n".write(to: procfileURL, atomically: true, encoding: .utf8)
+
+    let state = WorkspaceState(spawnsProcesses: true, shell: "/bin/sh", logsDirectory: nil)
+    defer { state.stopAllProcessesSynchronously() }
+
+    let project = try #require(state.addProject(url: procfileURL))
+    state.runProject(id: project.id)
+
+    let selA = ProcessSelection(projectID: project.id, entryID: "a")
+    let selB = ProcessSelection(projectID: project.id, entryID: "b")
+    #expect(state.status(for: selA) == .running)
+    #expect(state.status(for: selB) == .running)
+    #expect(state.allProcessesRunning(in: project.id) == true)
+
+    // Step 6: stop single tab cleanly -> status becomes .stopped (not .exited(130))
+    state.stopProcess(selection: selA)
+    let stopDeadline = Date().addingTimeInterval(3)
+    while Date() < stopDeadline && state.status(for: selA).isRunning {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(state.status(for: selA) == .stopped)
+    #expect(state.status(for: selB) == .running)
+
+    // Restart single tab -> back to .running
+    state.restartProcess(selection: selA)
+    #expect(state.status(for: selA) == .running)
+
+    // Step 7: Full Reload — edit Procfile: keep `a`, remove `b`, add `c`
+    try "a: sleep 30\nc: sleep 30\n".write(to: procfileURL, atomically: true, encoding: .utf8)
+    state.reloadProject(id: project.id)
+
+    let selC = ProcessSelection(projectID: project.id, entryID: "c")
+    #expect(state.loadedProcesses[project.id]?.map(\.name) == ["a", "c"])
+    #expect(state.session(for: selB) == nil)
+    #expect(state.status(for: selA) == .running)
+    #expect(state.status(for: selC) == .running)
+
+    // Stop Project stops every tab in the project while preserving loaded tabs
+    state.stopProject(id: project.id)
+    let stopAllDeadline = Date().addingTimeInterval(3)
+    while Date() < stopAllDeadline && state.hasRunningProcess(in: project.id) {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(state.hasRunningProcess(in: project.id) == false)
+    #expect(state.loadedProcesses[project.id]?.count == 2)
+
+    // Start All / Stop All across projects
+    state.runAllProjects()
+    #expect(state.hasAnyRunningProcess == true)
+    #expect(state.allProjectsRunning == true)
+
+    state.stopAllProjects()
+    let stopEverythingDeadline = Date().addingTimeInterval(3)
+    while Date() < stopEverythingDeadline && state.hasAnyRunningProcess {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(state.hasAnyRunningProcess == false)
+    #expect(state.allProjectsRunning == false)
+}

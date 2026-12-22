@@ -15,6 +15,11 @@ struct VilicusApp: App {
         WindowGroup(VilicusInfo.appName) {
             ContentView(workspace: workspace, isSidebarVisible: $isSidebarVisible)
                 .frame(minWidth: 720, minHeight: 460)
+                .onAppear {
+                    appDelegate.onWillTerminate = { [workspace] in
+                        workspace.stopAllProcessesSynchronously()
+                    }
+                }
         }
         .defaultSize(width: 1200, height: 780)
         .commands {
@@ -26,11 +31,17 @@ struct VilicusApp: App {
 
                 Divider()
 
-                Button("Run All Projects") {
+                Button("Start All Projects") {
                     workspace.runAllProjects()
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(workspace.projects.isEmpty)
+                .disabled(workspace.projects.isEmpty || workspace.allProjectsRunning)
+
+                Button("Stop All Projects") {
+                    workspace.stopAllProjects()
+                }
+                .keyboardShortcut(".", modifiers: [.command, .shift])
+                .disabled(!workspace.hasAnyRunningProcess)
             }
 
             CommandGroup(after: .toolbar) {
@@ -44,6 +55,8 @@ struct VilicusApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onWillTerminate: (@MainActor () -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Ensure a normal macOS window with Dock icon and keyboard focus when launched from CLI or Finder.
         // https://developer.apple.com/documentation/appkit/nsapplication/setactivationpolicy(_:)
@@ -53,5 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
     }
 }

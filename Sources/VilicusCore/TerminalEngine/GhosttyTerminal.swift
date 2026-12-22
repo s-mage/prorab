@@ -1,0 +1,688 @@
+import Foundation
+import GhosttyVt
+
+public enum GhosttyTerminalError: Error, LocalizedError, Sendable {
+    case initializationFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .initializationFailed(step):
+            return "Failed to initialize libghostty-vt (\(step))."
+        }
+    }
+}
+
+/// Thread-safe Swift wrapper around `libghostty-vt` (`GhosttyTerminal`, `GhosttyRenderState`,
+/// and `GhosttyKeyEncoder`).
+///
+/// Concurrency model:
+/// - `terminalLock` serializes all mutations (`feed`, `resize`, `scroll`, `select`, `encodeKey`)
+///   and the brief `ghostty_render_state_begin_update()` copy.
+/// - `renderLock` serializes `end_update()` and snapshot extraction so CoreText drawing never
+///   blocks the background PTY read queue.
+///
+/// Documentation: https://lib.ghostty.org/vt/
+public final class GhosttyTerminalEngine: @unchecked Sendable {
+    /// Bridges C `write_pty` callbacks (e.g. DSR/DA replies) back to a Swift closure safely.
+    private final class CallbackBridge {
+        var onWritePty: (@Sendable (Data) -> Void)?
+    }
+
+    // Frozen bit layout of `GhosttyStyleFlags` (see `ghostty/vt/style.h` lines 126-169).
+    // Swift cannot import C-cast `#define` macros (`((GhosttyStyleFlags)(1u << N))`).
+    private enum StyleFlagMask {
+        static let bold: GhosttyStyleFlags = 1 << 0
+        static let italic: GhosttyStyleFlags = 1 << 1
+        static let faint: GhosttyStyleFlags = 1 << 2
+        static let inverse: GhosttyStyleFlags = 1 << 4
+        static let invisible: GhosttyStyleFlags = 1 << 5
+        static let strikethrough: GhosttyStyleFlags = 1 << 6
+        static let underlineShift: GhosttyStyleFlags = 8
+        static let underlineMask: GhosttyStyleFlags = 0x7 << 8
+    }
+
+    private let terminalLock = NSLock()
+    private let renderLock = NSLock()
+
+    private let terminal: GhosttyTerminal
+    private let renderState: GhosttyRenderState
+    private let rowIterator: GhosttyRenderStateRowIterator
+    private let rowCells: GhosttyRenderStateRowCells
+    private let keyEncoder: GhosttyKeyEncoder
+    private let keyEvent: GhosttyKeyEvent
+    private let callbackBridge = CallbackBridge()
+    private let theme: TerminalTheme
+
+    private var updateHandler: (@Sendable () -> Void)?
+
+    public init(
+        cols: UInt16 = 80,
+        rows: UInt16 = 24,
+        maxScrollbackLines: Int = 10_000,
+        maxScrollbackBytes: Int = 2 * 1024 * 1024,
+        theme: TerminalTheme = .boringTomorrow
+    ) throws {
+        var termHandle: GhosttyTerminal?
+        guard ghostty_terminal_new(nil, &termHandle, max(1, cols), max(1, rows)) == GHOSTTY_SUCCESS,
+              let termHandle
+        else {
+            throw GhosttyTerminalError.initializationFailed("ghostty_terminal_new")
+        }
+
+        var stateHandle: GhosttyRenderState?
+        guard ghostty_render_state_new(nil, &stateHandle) == GHOSTTY_SUCCESS,
+              let stateHandle
+        else {
+            ghostty_terminal_free(termHandle)
+            throw GhosttyTerminalError.initializationFailed("ghostty_render_state_new")
+        }
+
+        var rowIterHandle: GhosttyRenderStateRowIterator?
+        guard ghostty_render_state_row_iterator_new(nil, &rowIterHandle) == GHOSTTY_SUCCESS,
+              let rowIterHandle
+        else {
+            ghostty_render_state_free(stateHandle)
+            ghostty_terminal_free(termHandle)
+            throw GhosttyTerminalError.initializationFailed("ghostty_render_state_row_iterator_new")
+        }
+
+        var rowCellsHandle: GhosttyRenderStateRowCells?
+        guard ghostty_render_state_row_cells_new(nil, &rowCellsHandle) == GHOSTTY_SUCCESS,
+              let rowCellsHandle
+        else {
+            ghostty_render_state_row_iterator_free(rowIterHandle)
+            ghostty_render_state_free(stateHandle)
+            ghostty_terminal_free(termHandle)
+            throw GhosttyTerminalError.initializationFailed("ghostty_render_state_row_cells_new")
+        }
+
+        var encoderHandle: GhosttyKeyEncoder?
+        guard ghostty_key_encoder_new(nil, &encoderHandle) == GHOSTTY_SUCCESS,
+              let encoderHandle
+        else {
+            ghostty_render_state_row_cells_free(rowCellsHandle)
+            ghostty_render_state_row_iterator_free(rowIterHandle)
+            ghostty_render_state_free(stateHandle)
+            ghostty_terminal_free(termHandle)
+            throw GhosttyTerminalError.initializationFailed("ghostty_key_encoder_new")
+        }
+
+        var eventHandle: GhosttyKeyEvent?
+        guard ghostty_key_event_new(nil, &eventHandle) == GHOSTTY_SUCCESS,
+              let eventHandle
+        else {
+            ghostty_key_encoder_free(encoderHandle)
+            ghostty_render_state_row_cells_free(rowCellsHandle)
+            ghostty_render_state_row_iterator_free(rowIterHandle)
+            ghostty_render_state_free(stateHandle)
+            ghostty_terminal_free(termHandle)
+            throw GhosttyTerminalError.initializationFailed("ghostty_key_event_new")
+        }
+
+        self.terminal = termHandle
+        self.renderState = stateHandle
+        self.rowIterator = rowIterHandle
+        self.rowCells = rowCellsHandle
+        self.keyEncoder = encoderHandle
+        self.keyEvent = eventHandle
+        self.theme = theme
+
+        configureDefaults(
+            maxScrollbackLines: maxScrollbackLines,
+            maxScrollbackBytes: maxScrollbackBytes,
+            theme: theme
+        )
+    }
+
+    deinit {
+        terminalLock.lock()
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, nil)
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, nil)
+        ghostty_key_event_free(keyEvent)
+        ghostty_key_encoder_free(keyEncoder)
+        ghostty_render_state_row_cells_free(rowCells)
+        ghostty_render_state_row_iterator_free(rowIterator)
+        ghostty_render_state_free(renderState)
+        ghostty_terminal_free(terminal)
+        terminalLock.unlock()
+    }
+
+    public func setWritePtyHandler(_ handler: (@Sendable (Data) -> Void)?) {
+        terminalLock.lock()
+        callbackBridge.onWritePty = handler
+        terminalLock.unlock()
+    }
+
+    public func setUpdateHandler(_ handler: (@Sendable () -> Void)?) {
+        terminalLock.lock()
+        updateHandler = handler
+        terminalLock.unlock()
+    }
+
+    /// Feeds raw PTY output bytes into libghostty-vt's VT parser.
+    public func feed(_ data: Data) {
+        guard !data.isEmpty else { return }
+
+        terminalLock.lock()
+        data.withUnsafeBytes { rawBuffer in
+            if let ptr = rawBuffer.bindMemory(to: UInt8.self).baseAddress {
+                ghostty_terminal_vt_write(terminal, ptr, rawBuffer.count)
+            }
+        }
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+    }
+
+    /// Resizes the terminal grid (reflowing primary screen content) and stores cell pixel metrics.
+    public func resize(cols: UInt16, rows: UInt16, cellWidthPx: UInt32 = 8, cellHeightPx: UInt32 = 16) {
+        let clampedCols = max(1, cols)
+        let clampedRows = max(1, rows)
+
+        terminalLock.lock()
+        _ = ghostty_terminal_resize(terminal, clampedCols, clampedRows, max(1, cellWidthPx), max(1, cellHeightPx))
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+    }
+
+    /// Scrolls the viewport by `deltaRows` (negative scrolls up into history, positive scrolls down).
+    public func scroll(deltaRows: Int) {
+        guard deltaRows != 0 else { return }
+
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA
+        behavior.value.delta = deltaRows
+
+        terminalLock.lock()
+        _ = ghostty_terminal_scroll_viewport(terminal, behavior)
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+    }
+
+    /// Jumps back to the live bottom of the terminal output.
+    public func scrollToBottom() {
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM
+
+        terminalLock.lock()
+        _ = ghostty_terminal_scroll_viewport(terminal, behavior)
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+    }
+
+    /// Returns how many rows above the live bottom the viewport is currently scrolled.
+    public func scrollOffsetFromBottom() -> Int {
+        terminalLock.lock()
+        let scrollbar = readScrollbarLocked()
+        terminalLock.unlock()
+        return Self.computeScrollOffsetFromBottom(scrollbar)
+    }
+
+    /// Updates the terminal's active selection using 0-based viewport coordinates.
+    public func setSelection(startCol: Int, startRow: Int, endCol: Int, endRow: Int) {
+        terminalLock.lock()
+        defer { terminalLock.unlock() }
+
+        var startPoint = GhosttyPoint()
+        startPoint.tag = GHOSTTY_POINT_TAG_VIEWPORT
+        startPoint.value.coordinate = GhosttyPointCoordinate(
+            x: UInt16(max(0, startCol)),
+            y: UInt32(max(0, startRow))
+        )
+
+        var endPoint = GhosttyPoint()
+        endPoint.tag = GHOSTTY_POINT_TAG_VIEWPORT
+        endPoint.value.coordinate = GhosttyPointCoordinate(
+            x: UInt16(max(0, endCol)),
+            y: UInt32(max(0, endRow))
+        )
+
+        var selection = GhosttySelection()
+        selection.rectangle = false
+        guard ghostty_terminal_grid_ref(terminal, startPoint, &selection.start) == GHOSTTY_SUCCESS,
+              ghostty_terminal_grid_ref(terminal, endPoint, &selection.end) == GHOSTTY_SUCCESS
+        else {
+            return
+        }
+
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection)
+        let handler = updateHandler
+        terminalLock.unlock()
+        handler?()
+        terminalLock.lock()
+    }
+
+    public func clearSelection() {
+        terminalLock.lock()
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, nil)
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+    }
+
+    /// Formats the active selection as unwrapped, right-trimmed plain text (matching Ghostty copy).
+    public func selectedText() -> String? {
+        terminalLock.lock()
+        defer { terminalLock.unlock() }
+
+        var selection = GhosttySelection()
+        guard ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS else {
+            return nil
+        }
+
+        var formatter: GhosttyFormatter?
+        guard ghostty_formatter_terminal_new(nil, &formatter, terminal) == GHOSTTY_SUCCESS,
+              let formatter
+        else {
+            return nil
+        }
+        defer { ghostty_formatter_free(formatter) }
+
+        var format = GHOSTTY_FORMATTER_FORMAT_PLAIN
+        var unwrap = true
+        var trim = true
+        _ = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &format)
+        _ = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap)
+        _ = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim)
+        _ = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection)
+
+        var needed = 0
+        let probe = ghostty_formatter_format_buf(formatter, nil, 0, &needed)
+        if probe == GHOSTTY_SUCCESS && needed == 0 {
+            return ""
+        }
+        guard probe == GHOSTTY_OUT_OF_SPACE, needed > 0 else {
+            return nil
+        }
+
+        var buffer = [UInt8](repeating: 0, count: needed)
+        var written = 0
+        let result = buffer.withUnsafeMutableBufferPointer { ptr in
+            ghostty_formatter_format_buf(formatter, ptr.baseAddress, needed, &written)
+        }
+        guard result == GHOSTTY_SUCCESS else { return nil }
+        return String(decoding: buffer.prefix(written), as: UTF8.self)
+    }
+
+    /// Encodes a keyboard event using the terminal's current input modes (application cursor keys,
+    /// Kitty keyboard protocol, modifyOtherKeys, backarrow mode, etc.).
+    public func encodeKey(
+        key: GhosttyKey,
+        action: GhosttyKeyAction = GHOSTTY_KEY_ACTION_PRESS,
+        mods: GhosttyMods = 0,
+        consumedMods: GhosttyMods = 0,
+        utf8: String = "",
+        unshiftedCodepoint: UInt32 = 0,
+        optionAsAlt: GhosttyOptionAsAlt = GHOSTTY_OPTION_AS_ALT_FALSE
+    ) -> Data {
+        terminalLock.lock()
+        defer { terminalLock.unlock() }
+
+        _ = ghostty_key_encoder_set_from_terminal(keyEncoder, terminal)
+        var optAsAlt = optionAsAlt
+        _ = ghostty_key_encoder_set(keyEncoder, GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT, &optAsAlt)
+
+        _ = ghostty_key_event_set_action(keyEvent, action)
+        _ = ghostty_key_event_set_key(keyEvent, key)
+        _ = ghostty_key_event_set_mods(keyEvent, mods)
+        _ = ghostty_key_event_set_consumed_mods(keyEvent, consumedMods)
+        _ = ghostty_key_event_set_composing(keyEvent, false)
+        _ = ghostty_key_event_set_unshifted_codepoint(keyEvent, unshiftedCodepoint)
+
+        let utf8Bytes = Array(utf8.utf8)
+        let encoded: Data = utf8Bytes.withUnsafeBufferPointer { textBuf in
+            var ghosttyText = GhosttyString(ptr: textBuf.baseAddress, len: textBuf.count)
+            if utf8Bytes.isEmpty {
+                ghosttyText = GhosttyString(ptr: nil, len: 0)
+            }
+            _ = ghostty_key_event_set_utf8(keyEvent, ghosttyText)
+            defer {
+                _ = ghostty_key_event_set_utf8(keyEvent, GhosttyString(ptr: nil, len: 0))
+            }
+
+            var outBuf = [UInt8](repeating: 0, count: 128)
+            var written = 0
+            let status = outBuf.withUnsafeMutableBufferPointer { ptr in
+                ghostty_key_encoder_encode(keyEncoder, keyEvent, ptr.baseAddress, ptr.count, &written)
+            }
+            if status == GHOSTTY_SUCCESS {
+                return Data(outBuf.prefix(written))
+            }
+            if status == GHOSTTY_OUT_OF_SPACE, written > 0 {
+                var dynamicBuf = [UInt8](repeating: 0, count: written)
+                var secondWritten = 0
+                let secondStatus = dynamicBuf.withUnsafeMutableBufferPointer { ptr in
+                    ghostty_key_encoder_encode(keyEncoder, keyEvent, ptr.baseAddress, ptr.count, &secondWritten)
+                }
+                if secondStatus == GHOSTTY_SUCCESS {
+                    return Data(dynamicBuf.prefix(secondWritten))
+                }
+            }
+            return Data()
+        }
+
+        return encoded
+    }
+
+    /// Encodes clipboard text for PTY input, honoring DEC mode 2004 (bracketed paste).
+    public func encodePaste(_ text: String) -> Data {
+        guard !text.isEmpty else { return Data() }
+
+        terminalLock.lock()
+        var modeConfig = GhosttyTerminalModeConfig(
+            mode: ghostty_mode_new(2004, false),
+            value: false
+        )
+        let bracketed: Bool
+        if ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &modeConfig) == GHOSTTY_SUCCESS {
+            bracketed = modeConfig.value
+        } else {
+            bracketed = false
+        }
+        terminalLock.unlock()
+
+        var mutableBytes = Array(text.utf8).map { CChar(bitPattern: $0) }
+        var needed = 0
+        let probe = mutableBytes.withUnsafeMutableBufferPointer { inputPtr in
+            ghostty_paste_encode(inputPtr.baseAddress, inputPtr.count, bracketed, nil, 0, &needed)
+        }
+
+        if probe == GHOSTTY_SUCCESS && needed == 0 {
+            return Data()
+        }
+        guard probe == GHOSTTY_OUT_OF_SPACE, needed > 0 else {
+            return Data()
+        }
+
+        var output = [UInt8](repeating: 0, count: needed)
+        var written = 0
+        let result = mutableBytes.withUnsafeMutableBufferPointer { inputPtr in
+            output.withUnsafeMutableBufferPointer { outPtr in
+                ghostty_paste_encode(
+                    inputPtr.baseAddress,
+                    inputPtr.count,
+                    bracketed,
+                    outPtr.baseAddress,
+                    needed,
+                    &written
+                )
+            }
+        }
+        guard result == GHOSTTY_SUCCESS else { return Data() }
+        return Data(output.prefix(written))
+    }
+
+    /// Captures a complete, lock-free frame snapshot for rendering.
+    public func snapshot() -> TerminalSnapshot {
+        renderLock.lock()
+        defer { renderLock.unlock() }
+
+        // Only hold terminalLock for the fast begin_update + scrollbar read.
+        terminalLock.lock()
+        _ = ghostty_render_state_begin_update(renderState, terminal)
+        let scrollbar = readScrollbarLocked()
+        terminalLock.unlock()
+
+        _ = ghostty_render_state_end_update(renderState)
+
+        var cols: UInt16 = 0
+        var rows: UInt16 = 0
+        _ = ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_COLS, &cols)
+        _ = ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_ROWS, &rows)
+
+        var colors = GhosttyRenderStateColors()
+        ghostty_sized_init(&colors, MemoryLayout<GhosttyRenderStateColors>.size)
+        _ = ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors)
+
+        let defaultBg = TerminalRGB(r: colors.background.r, g: colors.background.g, b: colors.background.b)
+        let defaultFg = TerminalRGB(r: colors.foreground.r, g: colors.foreground.g, b: colors.foreground.b)
+        let cursorRgb = colors.cursor_has_value
+            ? TerminalRGB(r: colors.cursor.r, g: colors.cursor.g, b: colors.cursor.b)
+            : defaultFg
+
+        var cCursor = GhosttyRenderStateCursor()
+        ghostty_sized_init(&cCursor, MemoryLayout<GhosttyRenderStateCursor>.size)
+        _ = ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cCursor)
+
+        let cursor = TerminalCursor(
+            isVisible: cCursor.visible && cCursor.viewport_has_value,
+            x: Int(cCursor.viewport_x),
+            y: Int(cCursor.viewport_y),
+            style: Self.mapCursorStyle(cCursor.visual_style),
+            color: cursorRgb
+        )
+
+        var grid: [[TerminalCell]] = []
+        grid.reserveCapacity(Int(rows))
+
+        var iterPtr: GhosttyRenderStateRowIterator? = rowIterator
+        _ = ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &iterPtr)
+
+        var utf8Scratch = [UInt8](repeating: 0, count: 64)
+
+        while ghostty_render_state_row_iterator_next(rowIterator) {
+            var cellsPtr: GhosttyRenderStateRowCells? = rowCells
+            _ = ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cellsPtr)
+
+            var rowArray: [TerminalCell] = []
+            rowArray.reserveCapacity(Int(cols))
+
+            while ghostty_render_state_row_cells_next(rowCells) {
+                var rawCell: GhosttyCell = 0
+                _ = ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &rawCell)
+
+                var wide = GHOSTTY_CELL_WIDE_NARROW
+                _ = ghostty_cell_get(rawCell, GHOSTTY_CELL_DATA_WIDE, &wide)
+                let cellWidth: Int
+                switch wide {
+                case GHOSTTY_CELL_WIDE_WIDE:
+                    cellWidth = 2
+                case GHOSTTY_CELL_WIDE_SPACER_TAIL:
+                    cellWidth = 0
+                default:
+                    cellWidth = 1
+                }
+
+                var cStyle = GhosttyStyle()
+                ghostty_style_default(&cStyle)
+                var hasStyling = false
+                _ = ghostty_render_state_row_cells_get(
+                    rowCells,
+                    GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_HAS_STYLING,
+                    &hasStyling
+                )
+                if hasStyling {
+                    _ = ghostty_render_state_row_cells_get(
+                        rowCells,
+                        GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
+                        &cStyle
+                    )
+                }
+
+                var cFg = GhosttyColorRgb(r: defaultFg.r, g: defaultFg.g, b: defaultFg.b)
+                let fgResult = ghostty_render_state_row_cells_get(
+                    rowCells,
+                    GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,
+                    &cFg
+                )
+                var fg = fgResult == GHOSTTY_SUCCESS
+                    ? TerminalRGB(r: cFg.r, g: cFg.g, b: cFg.b)
+                    : defaultFg
+
+                var cBg = GhosttyColorRgb(r: defaultBg.r, g: defaultBg.g, b: defaultBg.b)
+                let bgResult = ghostty_render_state_row_cells_get(
+                    rowCells,
+                    GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
+                    &cBg
+                )
+                var bg = bgResult == GHOSTTY_SUCCESS
+                    ? TerminalRGB(r: cBg.r, g: cBg.g, b: cBg.b)
+                    : defaultBg
+
+                let flags = cStyle.flags
+                if (flags & StyleFlagMask.inverse) != 0 {
+                    swap(&fg, &bg)
+                }
+
+                var isSelected = false
+                _ = ghostty_render_state_row_cells_get(
+                    rowCells,
+                    GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_SELECTED,
+                    &isSelected
+                )
+
+                let text = readCellText(scratch: &utf8Scratch)
+                let underlineBits = (flags & StyleFlagMask.underlineMask) >> StyleFlagMask.underlineShift
+
+                let style = TerminalCellStyle(
+                    foreground: fg,
+                    background: bg,
+                    isBold: (flags & StyleFlagMask.bold) != 0,
+                    isItalic: (flags & StyleFlagMask.italic) != 0,
+                    isFaint: (flags & StyleFlagMask.faint) != 0,
+                    isUnderline: underlineBits != 0,
+                    isStrikethrough: (flags & StyleFlagMask.strikethrough) != 0,
+                    isInvisible: (flags & StyleFlagMask.invisible) != 0,
+                    isSelected: isSelected
+                )
+
+                rowArray.append(TerminalCell(text: text, width: cellWidth, style: style))
+            }
+
+            grid.append(rowArray)
+        }
+
+        _ = ghostty_render_state_clean(renderState)
+
+        return TerminalSnapshot(
+            cols: Int(cols),
+            rows: Int(rows),
+            defaultBackground: defaultBg,
+            defaultForeground: defaultFg,
+            cursorForeground: theme.cursorForeground,
+            selectionBackground: theme.selectionBackground,
+            selectionForeground: theme.selectionForeground,
+            cursor: cursor,
+            grid: grid,
+            totalRows: Int(scrollbar.total),
+            viewportOffsetFromTop: Int(scrollbar.offset),
+            scrollOffsetFromBottom: Self.computeScrollOffsetFromBottom(scrollbar)
+        )
+    }
+
+    // MARK: - Private
+
+    private func configureDefaults(
+        maxScrollbackLines: Int,
+        maxScrollbackBytes: Int,
+        theme: TerminalTheme
+    ) {
+        var bg = GhosttyColorRgb(r: theme.background.r, g: theme.background.g, b: theme.background.b)
+        var fg = GhosttyColorRgb(r: theme.foreground.r, g: theme.foreground.g, b: theme.foreground.b)
+        var cursor = GhosttyColorRgb(r: theme.cursorBackground.r, g: theme.cursorBackground.g, b: theme.cursorBackground.b)
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg)
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg)
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor)
+
+        if theme.palette.count == 256 {
+            let cPalette = theme.palette.map { GhosttyColorRgb(r: $0.r, g: $0.g, b: $0.b) }
+            cPalette.withUnsafeBufferPointer { ptr in
+                if let base = ptr.baseAddress {
+                    _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, base)
+                }
+            }
+        }
+
+        var maxBytes = maxScrollbackBytes
+        var maxLines = maxScrollbackLines
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &maxBytes)
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &maxLines)
+
+        let userdata = Unmanaged.passUnretained(callbackBridge).toOpaque()
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, userdata)
+
+        let writePtyCallback: GhosttyTerminalWritePtyFn = { _, userdata, bytes, len in
+            guard let userdata, let bytes, len > 0 else { return }
+            let bridge = Unmanaged<CallbackBridge>.fromOpaque(userdata).takeUnretainedValue()
+            let data = Data(bytes: bytes, count: len)
+            bridge.onWritePty?(data)
+        }
+        _ = ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_WRITE_PTY,
+            unsafeBitCast(writePtyCallback, to: UnsafeRawPointer.self)
+        )
+    }
+
+    private func readCellText(scratch: inout [UInt8]) -> String {
+        var buf = GhosttyBuffer(ptr: nil, cap: 0, len: 0)
+        let result = scratch.withUnsafeMutableBufferPointer { ptr -> GhosttyResult in
+            buf.ptr = ptr.baseAddress
+            buf.cap = ptr.count
+            return ghostty_render_state_row_cells_get(
+                rowCells,
+                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8,
+                &buf
+            )
+        }
+
+        if result == GHOSTTY_SUCCESS {
+            guard buf.len > 0 else { return "" }
+            return String(decoding: scratch.prefix(buf.len), as: UTF8.self)
+        }
+
+        if result == GHOSTTY_OUT_OF_SPACE, buf.len > 0 {
+            var larger = [UInt8](repeating: 0, count: buf.len)
+            let retry = larger.withUnsafeMutableBufferPointer { ptr -> GhosttyResult in
+                var retryBuf = GhosttyBuffer(ptr: ptr.baseAddress, cap: ptr.count, len: 0)
+                let res = ghostty_render_state_row_cells_get(
+                    rowCells,
+                    GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8,
+                    &retryBuf
+                )
+                buf.len = retryBuf.len
+                return res
+            }
+            if retry == GHOSTTY_SUCCESS {
+                return String(decoding: larger.prefix(buf.len), as: UTF8.self)
+            }
+        }
+
+        return ""
+    }
+
+    private func readScrollbarLocked() -> GhosttyTerminalScrollbar {
+        var scrollbar = GhosttyTerminalScrollbar(total: 0, offset: 0, len: 0)
+        _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &scrollbar)
+        return scrollbar
+    }
+
+    private static func computeScrollOffsetFromBottom(_ scrollbar: GhosttyTerminalScrollbar) -> Int {
+        let bottomOffset = scrollbar.total > scrollbar.len ? (scrollbar.total - scrollbar.len) : 0
+        if scrollbar.offset >= bottomOffset {
+            return 0
+        }
+        return Int(bottomOffset - scrollbar.offset)
+    }
+
+    private static func mapCursorStyle(_ style: GhosttyCursorStyle) -> TerminalCursorStyle {
+        switch style {
+        case GHOSTTY_CURSOR_STYLE_BAR:
+            return .bar
+        case GHOSTTY_CURSOR_STYLE_UNDERLINE:
+            return .underline
+        case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW:
+            return .hollowBlock
+        default:
+            return .block
+        }
+    }
+}

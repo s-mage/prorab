@@ -1,9 +1,9 @@
-Vilicus
-=======
+Prorab
+======
 
-Yet another foreman gui.
+Yet another foreman GUI.
 
-Name: https://en.wikipedia.org/wiki/Vilicus
+Name: *прораб* (prorab) — Russian for foreman (*производитель работ*, works superintendent).
 
 Foreman Procfile format is a convenion in Ruby on Rails world. It's a list of commands to run for the project. Ruby is also an interpreted language, which means you should be able to put a breakpoint into it and the terminal would need to be interactive for you to resume the execution.
 

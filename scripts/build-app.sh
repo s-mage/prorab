@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds Vilicus via Swift Package Manager and wraps it in a local ad-hoc signed .app bundle.
+# Builds Prorab via Swift Package Manager and wraps it in a local ad-hoc signed .app bundle.
 # This avoids maintaining an opaque Xcode .xcodeproj file while still giving us a real macOS app
 # (required later for notifications, bundle identity, and XCFramework embedding).
 
@@ -11,7 +11,7 @@ if [[ $# -gt 0 ]]; then
     shift
 fi
 EXTRA_SWIFTPM_ARGS=("$@")
-APP_DIR="${ROOT_DIR}/build/Vilicus.app"
+APP_DIR="${ROOT_DIR}/build/Prorab.app"
 CONTENTS_DIR="${APP_DIR}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
@@ -24,15 +24,15 @@ fi
 
 swift build -c "${CONFIG}" ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"}
 BIN_DIR="$(swift build -c "${CONFIG}" ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"} --show-bin-path)"
-APP_BIN="${BIN_DIR}/VilicusApp"
-CLI_BIN="${BIN_DIR}/vilicus"
+APP_BIN="${BIN_DIR}/ProrabApp"
+CLI_BIN="${BIN_DIR}/prorab"
 
 rm -rf "${APP_DIR}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
-cp "${APP_BIN}" "${MACOS_DIR}/VilicusApp"
-cp "${CLI_BIN}" "${MACOS_DIR}/vilicus"
-if [[ -f "${ROOT_DIR}/skills/vilicus/SKILL.md" ]]; then
-    cp "${ROOT_DIR}/skills/vilicus/SKILL.md" "${RESOURCES_DIR}/SKILL.md"
+cp "${APP_BIN}" "${MACOS_DIR}/ProrabApp"
+cp "${CLI_BIN}" "${MACOS_DIR}/prorab"
+if [[ -f "${ROOT_DIR}/skills/prorab/SKILL.md" ]]; then
+    cp "${ROOT_DIR}/skills/prorab/SKILL.md" "${RESOURCES_DIR}/SKILL.md"
 fi
 
 cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
@@ -43,15 +43,15 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>VilicusApp</string>
+    <string>ProrabApp</string>
     <key>CFBundleIdentifier</key>
-    <string>local.vilicus.app</string>
+    <string>local.prorab.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Vilicus</string>
+    <string>Prorab</string>
     <key>CFBundleDisplayName</key>
-    <string>Vilicus</string>
+    <string>Prorab</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -70,4 +70,4 @@ PLIST
 
 codesign --force --sign - --deep "${APP_DIR}"
 echo "Built app: ${APP_DIR}"
-echo "Bundled CLI: ${MACOS_DIR}/vilicus"
+echo "Bundled CLI: ${MACOS_DIR}/prorab"

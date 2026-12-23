@@ -1,5 +1,5 @@
 #!/bin/sh
-# Interactive OSC 7501 (Program Status Protocol) demo helper for Vilicus.
+# Interactive OSC 7501 (Program Status Protocol) demo helper for Prorab.
 # Spec: https://mitchellh.com/writing/program-status-osc7501
 
 set -eu

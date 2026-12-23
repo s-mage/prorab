@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Symlinks the bundled `vilicus` CLI onto your PATH (default: ~/.local/bin/vilicus).
+# Symlinks the bundled `prorab` CLI onto your PATH (default: ~/.local/bin/prorab).
 # Usage: ./scripts/install-cli.sh [target-bin-dir]
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CLI_BIN="${ROOT_DIR}/build/Vilicus.app/Contents/MacOS/vilicus"
+CLI_BIN="${ROOT_DIR}/build/Prorab.app/Contents/MacOS/prorab"
 TARGET_DIR="${1:-${HOME}/.local/bin}"
 
 if [[ ! -x "${CLI_BIN}" ]]; then
@@ -14,8 +14,8 @@ if [[ ! -x "${CLI_BIN}" ]]; then
 fi
 
 mkdir -p "${TARGET_DIR}"
-ln -sf "${CLI_BIN}" "${TARGET_DIR}/vilicus"
-echo "Installed symlink: ${TARGET_DIR}/vilicus -> ${CLI_BIN}"
+ln -sf "${CLI_BIN}" "${TARGET_DIR}/prorab"
+echo "Installed symlink: ${TARGET_DIR}/prorab -> ${CLI_BIN}"
 
 case ":${PATH}:" in
     *":${TARGET_DIR}:"*) ;;

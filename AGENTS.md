@@ -1,4 +1,4 @@
-# UI & Design Guidelines for Vilicus
+# UI & Design Guidelines for Prorab
 
 Apply these project rules whenever designing, building, or reviewing UI in this repository.
 

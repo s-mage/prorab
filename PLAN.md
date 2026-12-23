@@ -6,8 +6,8 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 
 ## Current Status
 
-- **Last updated:** 2026-12-22
-- **Next step:** All 9 core incremental steps complete! Ready for manual testing or items under **Later (after Step 9)**.
+- **Last updated:** 2026-12-23
+- **Next step:** All 9 core incremental steps, UI audit refinements, hotkeys, and OSC 7501 Program Status support are complete! Ready for manual testing or items under **Later (after Step 9)**.
 - **Manual checkpoints requested by user:** after **Step 4** *(passed)* and after **Step 8** *(passed)*
 
 ## Environment & Versions (checked 2026-12-22)
@@ -92,31 +92,42 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 
 ### Step 8 — Detection of running / exit / compilation failed in the main UI
 > **Manual checkpoint:** Stop here and let the user inspect status clarity and error detection on real Rails / `tsc` / `esbuild` projects.
-- [x] Implement unified `ProcessStatus` (`stopped`, `running`, `buildError(count:)`, `exited(code:)`) plus low-confidence `hasWarning`.
+- [x] Implement unified `ProcessStatus` (`stopped`, `stopping`, `running`, `needsAttention(kind:)`, `programError`, `buildError(count:)`, `exited(code:)`) plus low-confidence `hasWarning`.
 - [x] Add `AnsiStripper` and `ProcessOutputAnalyzer` with:
   - `tsc --watch` detector (`Found 0 errors.` vs `Found N errors?.`, capturing error block across screen clears).
   - `esbuild --watch` detector (`[watch] build finished` vs `✘ [ERROR]` / error count).
   - Generic uncertain warning heuristic + crash tail buffer (flag only, no spammy notifications).
-- [x] Add compact status dots and monospace badges in sidebar rows and active pane header (`EXITED[code]`, `ERR[n]`; no `SCROLL[n]` badge — status dot suffices for running processes), plus pressing `Enter` on an active exited/stopped terminal restarts it.
+- [x] Implement **OSC 7501 (Program Status Protocol)** ([spec](https://mitchellh.com/writing/program-status-osc7501)) via `libghostty-vt` (`GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS` + `GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT`):
+  - Automatic capability query reply (`ESC ] 7501 ; ? ST` -> `states=idle,working,done,blocked,error:kinds=permission,question,auth`) through `write_pty`.
+  - Spec-compliant `ProgramStatusStore`: per-`id` full replacement, hierarchical `clear` subtrees, ancestor `app` inheritance, 256-record LRU cap, Unicode BiDi/invisible-char sanitization, priority aggregation (`blocked > error > working > done > idle`), lifecycle cleanup on exit/prompt start (preserving `done`/`error`), and acknowledging `done` on pane focus.
+  - Surface `blocked` (`ALLOW` / `ASK` / `AUTH` / `INPUT`), `error` (`ERR` + `lastErrorExcerpt` for `Cmd+Shift+C`), `working` progress (`%`), `done`, and sanitized live status messages in the sidebar and pane header; include `blocked` and `error` in `Cmd+E` (`Jump to Next Error or Prompt`).
+- [x] Add compact status dots and monospace badges in sidebar rows and active pane header (`EXITED[code]`, `ERR[n]`, `ALLOW`/`ASK`/`AUTH`/`INPUT`; no `SCROLL[n]` badge — status dot suffices for running processes), plus pressing `Enter` on an active exited/stopped terminal restarts it.
 - [x] Apply Boring Tomorrow light color scheme (full 256-color palette, cursor, and selection colors translated from WezTerm TOML to `libghostty-vt`).
 - [x] Add bounded ANSI-stripped rolling log writer (`~/Library/Logs/Vilicus/<project>/<process>.log`, 5 MB cap) with "Copy Log Path" / "Copy Error" actions for LLM debugging.
-- [x] **Verify (automated):** 26/26 `swift test` unit + integration tests pass and `scripts/build-app.sh` builds & signs `build/Vilicus.app`.
+- [x] **Verify (automated):** `swift test` unit + integration tests pass and `scripts/build-app.sh` builds & signs `build/Vilicus.app`.
 - [x] **Manual checkpoint:** Inspect live status indicators, Stop/Start/Reload controls, Enter-to-restart, Boring Tomorrow colors, error detection, and Copy Error / Copy Log Path on real projects.
 
 ### Step 9 — Multiple active terminals layout
 - [x] Implement ephemeral active slot list in `WorkspaceState` (never saved between sessions):
   - Click process tab → replace focused active slot (or focus if already active, or open sole pane if none active).
   - `Cmd+Click` (or context menu "Open in Split") → append pane alongside currently active panes.
-  - Click project header → open all processes in that project as active panes (`Cmd+Click` appends).
+  - Click project header → instantly toggle showing/hiding all processes in that project as active panes (`Cmd+Click` appends; double-click starts all processes and opens their panes).
   - `×` on active pane → deactivate (hide without killing process).
-  - `Hide Project Panes` (`eye.slash`) button on project header → hide all panes in that project without killing processes.
+- [x] Pre-load all saved Procfiles on app launch (and on add) without starting processes so every process tab is immediately listed in the sidebar.
 - [x] Build adaptive multi-pane grid layout (`TerminalGridLayout`: `1` full, `2` split, `3` 2+1, `4` 2×2, `5` 3+2, `6` 3×2, scrollable with minimum readable pane size `360×220` on narrower/shorter windows).
+- [x] Unify top bar (`32 pt`) on the same line as macOS traffic lights with native titlebar drag + double-click zoom, icon-only pane actions, unified 12 pt header typography, and keyboard-focus-accurate active pane indicator.
 - [x] **Verify:** Unit + integration tests in `MultiPaneLayoutTests` verify grid shapes, narrow-window clamping/scrolling, Cmd+Click append, slot replacement, project open, non-destructive hide, and ephemeral restart behavior; `build/Vilicus.app` built & signed.
 
+### Keyboard Shortcuts & Polish (completed)
+- [x] Review all hover effects across the app and remove unnecessary hover boxes/highlights; apply UI audit fixes (spacing over cards, fixed-order context menus with dimmed unavailable items, right-aligned sidebar actions, deduplicated project header prefixes).
+- [x] Add native macOS keyboard shortcuts:
+  - **Panes & navigation:** `Cmd+W` close focused pane (replaces window close), `Cmd+Option+W` close project panes, `Cmd+Shift+W` close all panes, `Cmd+]` / `Cmd+[` next/previous pane, `Cmd+1`…`Cmd+8` focus pane N, `Cmd+9` focus last pane, `Cmd+E` jump to next error or prompt, `Cmd+B` toggle sidebar.
+  - **3-tier process lifecycle:** `Cmd+R` / `Cmd+.` start/restart or stop focused process; `Cmd+Option+R` / `Cmd+Option+.` reload & restart or stop focused project; `Cmd+Shift+R` / `Cmd+Shift+.` start all or stop all projects.
+  - **Terminal & diagnostics:** `Cmd+K` clear terminal (mode-preserving), `Cmd+Up` / `Cmd+Down` scroll to top/bottom, `Cmd+A` / `Cmd+C` / `Cmd+V` select/copy/paste, `Cmd+=` / `Cmd+-` / `Cmd+0` zoom terminal font, `Cmd+Shift+C` copy last error, `Cmd+Option+C` copy log path, `Cmd+O` add Procfile, `Cmd+Z` undo remove project, `Enter` start/restart stopped or exited tab.
+
 ### Later (after Step 9)
-- [x] Review all hover effects across the app and remove unnecessary hover boxes/highlights.
-- [ ] `MenuBarExtra` top bar health icon + quick jump menu to unhealthy processes.
-- [ ] `UNUserNotificationCenter` notifications for reliable failure transitions (debounced, suppressed when focused).
+- [ ] `MenuBarExtra` top bar health icon + quick jump menu to unhealthy/blocked processes.
+- [ ] `UNUserNotificationCenter` notifications for reliable failure and OSC 7501 `blocked`/`error` transitions (debounced, suppressed when focused).
 - [ ] Configurable terminal color themes (light/dark presets, Boring Tomorrow default, WezTerm/Ghostty theme file import, follow system appearance).
 - [ ] Settings window (shell path, font family/size, color theme, scrollback limit, Option-as-Meta, log cap, notification preferences).
 - [ ] Stress test: 6 projects, 30+ processes (Rails server, Sidekiq, AnyCable, `tsc --watch`, `esbuild --watch` JS/CSS).
@@ -127,6 +138,7 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 ## Documentation & Learning Map
 
 - `libghostty-vt`: [lib.ghostty.org/vt/](https://lib.ghostty.org/vt/) · Releases: `https://release.files.ghostty.org/libghostty-vt/<VERSION>/` · Repo: [github.com/ghostty-org/ghostty](https://github.com/ghostty-org/ghostty)
+- OSC 7501 Program Status Protocol: [mitchellh.com/writing/program-status-osc7501](https://mitchellh.com/writing/program-status-osc7501) · Spec: [superlogical.com/rex/docs/build/program-status](https://www.superlogical.com/rex/docs/build/program-status)
 - Inspiration: [github.com/ursm/zellij-foreman](https://github.com/ursm/zellij-foreman)
 - Apple docs: [NavigationSplitView](https://developer.apple.com/documentation/swiftui/navigationsplitview) · [MenuBarExtra](https://developer.apple.com/documentation/swiftui/menubarextra) · [UNUserNotificationCenter](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter) · plus searchable APIs `NSViewRepresentable`, `@Observable`, `NSOpenPanel`, `NSView`, `NSPasteboard`, `CTFont`/`CTLine`
 - POSIX `man` pages: `man 3 openpty`, `man 2 fork`, `man 2 setpgid`, `man 4 tty`, `man 2 waitpid`, `man 2 killpg`

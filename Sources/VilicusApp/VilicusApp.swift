@@ -150,7 +150,7 @@ struct VilicusApp: App {
 
                 Divider()
 
-                Button("Jump to Next Error") {
+                Button("Jump to Next Error or Prompt") {
                     workspace.focusNextUnhealthyProcess()
                 }
                 .keyboardShortcut("e", modifiers: .command)

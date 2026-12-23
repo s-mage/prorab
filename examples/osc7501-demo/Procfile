@@ -1,0 +1,7 @@
+# Demo Procfile for testing OSC 7501 (Program Status Protocol) in Vilicus.
+# Add this file via "+ Add Procfile…" (Cmd+O) and run the project.
+permission: ./demo.sh permission
+auth: ./demo.sh auth
+error: ./demo.sh error
+progress: ./demo.sh progress
+query: ./demo.sh query

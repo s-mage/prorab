@@ -24,10 +24,26 @@ public final class ProcessSession: Identifiable {
     public private(set) var scrollOffsetFromBottom = 0
     public private(set) var hasWarning = false
     public private(set) var lastErrorExcerpt: String?
+    /// Highest-priority active OSC 7501 Program Status record, if the running program reports one.
+    public private(set) var programStatus: ProgramStatusRecord?
 
     public var isRunning: Bool {
         status.isRunning
     }
+
+    private enum LifecycleState: Equatable {
+        case stopped
+        case stopping
+        case running
+        case exited(Int32)
+    }
+
+    private var lifecycle: LifecycleState = .stopped
+    private var buildErrorCount = 0
+    private var watcherErrorExcerpt: String?
+    private var programErrorExcerpt: String?
+    private var exitErrorExcerpt: String?
+    private var programStatusStore = ProgramStatusStore()
 
     private var pty: PtySession?
     private var cols: UInt16 = 80
@@ -36,6 +52,24 @@ public final class ProcessSession: Identifiable {
     private var cellHeightPx: UInt32 = 16
     private var runGeneration: UInt64 = 0
     private var stoppedByUser = false
+
+    private final class GenerationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: UInt64 = 0
+
+        func get() -> UInt64 {
+            lock.lock()
+            let current = value
+            lock.unlock()
+            return current
+        }
+
+        func set(_ newValue: UInt64) {
+            lock.lock()
+            value = newValue
+            lock.unlock()
+        }
+    }
 
     /// Thread-safe holder for the currently visible `TerminalNSView`'s dirty callback.
     /// Called off-main or on-main; the view coalesces redraws on its own ~60 Hz timer.
@@ -111,6 +145,7 @@ public final class ProcessSession: Identifiable {
     }
 
     private let dirtyObserver = DirtyObserverBox()
+    private let generationBox = GenerationBox()
     private let outputPipeline: OutputPipeline
 
     public init(
@@ -136,6 +171,20 @@ public final class ProcessSession: Identifiable {
         terminal.setUpdateHandler {
             observerBox.notify()
         }
+
+        let genBox = generationBox
+        terminal.setProgramStatusHandler { [weak self] report in
+            let generation = genBox.get()
+            Task { @MainActor [weak self] in
+                self?.applyProgramStatusReport(report, generation: generation)
+            }
+        }
+        terminal.setPromptStartHandler { [weak self] in
+            let generation = genBox.get()
+            Task { @MainActor [weak self] in
+                self?.handleSemanticPromptStart(generation: generation)
+            }
+        }
     }
 
     public nonisolated func setDirtyObserver(_ observer: (@Sendable () -> Void)?) {
@@ -147,11 +196,18 @@ public final class ProcessSession: Identifiable {
         stopSynchronously()
 
         runGeneration &+= 1
+        generationBox.set(runGeneration)
         let activeGeneration = runGeneration
         stoppedByUser = false
         exitCode = nil
         spawnError = nil
         hasWarning = false
+        buildErrorCount = 0
+        watcherErrorExcerpt = nil
+        programErrorExcerpt = nil
+        exitErrorExcerpt = nil
+        programStatusStore.reset()
+        programStatus = nil
         lastErrorExcerpt = nil
         outputPipeline.startSession(command: entry.command)
 
@@ -187,16 +243,17 @@ public final class ProcessSession: Identifiable {
             )
 
             self.pty = session
-            self.status = .running
+            self.lifecycle = .running
+            recomputeDerivedStatus()
 
             engine.setWritePtyHandler { [weak session] reply in
                 session?.write(reply)
             }
         } catch {
-            self.status = .exited(code: 127)
+            self.lifecycle = .exited(127)
             self.exitCode = 127
             self.spawnError = error.localizedDescription
-            self.lastErrorExcerpt = error.localizedDescription
+            recomputeDerivedStatus()
             let message = "\u{1B}[31mFailed to start process: \(error.localizedDescription)\u{1B}[0m\r\n"
             engine.feed(Data(message.utf8))
         }
@@ -222,10 +279,15 @@ public final class ProcessSession: Identifiable {
         stoppedByUser = true
         terminal.setWritePtyHandler(nil)
         if let pty {
-            status = .stopping
+            lifecycle = .stopping
+            recomputeDerivedStatus()
             pty.stop()
         } else {
-            status = .stopped
+            lifecycle = .stopped
+            programStatusStore.reset()
+            programStatus = nil
+            programErrorExcerpt = nil
+            recomputeDerivedStatus()
         }
     }
 
@@ -237,7 +299,18 @@ public final class ProcessSession: Identifiable {
             pty.terminateSynchronously(graceSeconds: 0.4)
             self.pty = nil
         }
-        status = .stopped
+        lifecycle = .stopped
+        programStatusStore.reset()
+        programStatus = nil
+        programErrorExcerpt = nil
+        recomputeDerivedStatus()
+    }
+
+    /// Acknowledges finished (`done`) OSC 7501 records once the user focuses this pane.
+    public func acknowledgeProgramStatus() {
+        guard programStatus != nil else { return }
+        programStatusStore.acknowledgeDone()
+        syncProgramStatusSummary()
     }
 
     public func closeLog() {
@@ -365,21 +438,74 @@ public final class ProcessSession: Identifiable {
     // MARK: - State Updates
 
     private func applyAnalysisUpdate(_ update: ProcessAnalysisUpdate, generation: UInt64) {
-        guard generation == runGeneration, isRunning else { return }
+        guard generation == runGeneration, lifecycle == .running else { return }
 
         hasWarning = update.hasWarning
         if let excerpt = update.lastErrorExcerpt {
-            lastErrorExcerpt = excerpt
+            watcherErrorExcerpt = excerpt
         } else if update.buildErrorCount == 0 {
-            lastErrorExcerpt = nil
+            watcherErrorExcerpt = nil
         }
 
         if let count = update.buildErrorCount {
-            if count > 0 {
-                status = .buildError(count: count)
+            buildErrorCount = max(0, count)
+        }
+        recomputeDerivedStatus()
+    }
+
+    private func applyProgramStatusReport(_ report: ProgramStatusReport, generation: UInt64) {
+        guard generation == runGeneration else { return }
+        programStatusStore.apply(report)
+        syncProgramStatusSummary()
+    }
+
+    private func handleSemanticPromptStart(generation: UInt64) {
+        guard generation == runGeneration else { return }
+        programStatusStore.handleProcessExitOrPromptStart()
+        syncProgramStatusSummary()
+    }
+
+    private func syncProgramStatusSummary() {
+        let summary = programStatusStore.summaryRecord
+        programStatus = summary
+        if let summary, summary.state == .error {
+            programErrorExcerpt = summary.displaySummary
+        } else {
+            programErrorExcerpt = nil
+        }
+        recomputeDerivedStatus()
+    }
+
+    private func recomputeDerivedStatus() {
+        switch lifecycle {
+        case .stopped:
+            status = .stopped
+        case .stopping:
+            status = .stopping
+        case let .exited(code):
+            status = .exited(code: code)
+        case .running:
+            if let summary = programStatus, summary.state == .blocked {
+                status = .needsAttention(kind: summary.kind)
+            } else if let summary = programStatus, summary.state == .error {
+                status = .programError
+            } else if buildErrorCount > 0 {
+                status = .buildError(count: buildErrorCount)
             } else {
                 status = .running
             }
+        }
+
+        if let programErrorExcerpt, !programErrorExcerpt.isEmpty {
+            lastErrorExcerpt = programErrorExcerpt
+        } else if let watcherErrorExcerpt, !watcherErrorExcerpt.isEmpty {
+            lastErrorExcerpt = watcherErrorExcerpt
+        } else if let exitErrorExcerpt, !exitErrorExcerpt.isEmpty {
+            lastErrorExcerpt = exitErrorExcerpt
+        } else if let spawnError, !spawnError.isEmpty {
+            lastErrorExcerpt = spawnError
+        } else {
+            lastErrorExcerpt = nil
         }
     }
 
@@ -390,14 +516,20 @@ public final class ProcessSession: Identifiable {
         self.exitCode = code
 
         if stoppedByUser {
-            self.status = .stopped
+            self.lifecycle = .stopped
+            self.programStatusStore.reset()
+            self.programStatus = nil
+            self.programErrorExcerpt = nil
+            recomputeDerivedStatus()
             let banner = "\r\n\u{1B}[90m[Stopped — press Enter to restart]\u{1B}[0m\r\n"
             terminal.feed(Data(banner.utf8))
         } else {
-            self.status = .exited(code: code)
+            self.lifecycle = .exited(code)
+            // Per OSC 7501 spec: drop working/blocked/idle on exit; keep done/error until seen or restarted.
+            self.programStatusStore.handleProcessExitOrPromptStart()
             if code != 0 {
                 if let excerpt = outputPipeline.flushForUnexpectedExit() {
-                    self.lastErrorExcerpt = excerpt
+                    self.exitErrorExcerpt = excerpt
                 }
                 let banner = "\r\n\u{1B}[31m[Process exited with code \(code) — press Enter to restart]\u{1B}[0m\r\n"
                 terminal.feed(Data(banner.utf8))
@@ -405,6 +537,7 @@ public final class ProcessSession: Identifiable {
                 let banner = "\r\n\u{1B}[90m[Process exited with code 0 — press Enter to restart]\u{1B}[0m\r\n"
                 terminal.feed(Data(banner.utf8))
             }
+            syncProgramStatusSummary()
         }
     }
 }

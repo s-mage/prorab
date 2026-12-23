@@ -385,6 +385,10 @@ private struct ProcessTabRow: View {
         session?.hasWarning ?? false
     }
 
+    private var programStatus: ProgramStatusRecord? {
+        session?.programStatus
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Button {
@@ -498,9 +502,23 @@ private struct ProcessTabRow: View {
     private var statusGlyph: some View {
         switch status {
         case .running:
-            Image(systemName: "circle.fill")
-                .font(.system(size: 6))
-                .foregroundStyle(isFocused ? Color.white : (hasWarning ? Color.orange : Color.green))
+            if programStatus?.state == .done {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(isFocused ? Color.white : Color.green)
+            } else {
+                Image(systemName: "circle.fill")
+                    .font(.system(size: 6))
+                    .foregroundStyle(isFocused ? Color.white : (hasWarning ? Color.orange : Color.green))
+            }
+        case .needsAttention:
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: 9))
+                .foregroundStyle(isFocused ? Color.white : Color.orange)
+        case .programError:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 9))
+                .foregroundStyle(isFocused ? Color.white : Color.red)
         case .stopping:
             Image(systemName: "circle.dotted")
                 .font(.system(size: 8))
@@ -529,6 +547,18 @@ private struct ProcessTabRow: View {
     @ViewBuilder
     private var statusBadge: some View {
         switch status {
+        case let .needsAttention(kind):
+            Text(kind.sidebarLabel)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(isFocused ? Color.white : Color.orange)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        case .programError:
+            Text("ERR")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(isFocused ? Color.white : Color.red)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         case let .buildError(count):
             Text("ERR[\(count)]")
                 .font(.system(size: 10, weight: .semibold))
@@ -541,7 +571,18 @@ private struct ProcessTabRow: View {
                 .foregroundStyle(isFocused ? Color.white : (code == 0 ? Color.secondary : Color.red))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-        case .running, .stopping, .stopped:
+        case .running:
+            if programStatus?.state == .working, let progress = programStatus?.progress {
+                Text("\(progress)%")
+                    .font(.system(size: 10))
+                    .monospacedDigit()
+                    .foregroundStyle(isFocused ? Color.white : Color.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            } else {
+                EmptyView()
+            }
+        case .stopping, .stopped:
             EmptyView()
         }
     }

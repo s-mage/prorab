@@ -39,7 +39,13 @@ public final class WorkspaceState {
     public private(set) var activeProcesses: [ProcessSelection] = []
 
     /// Currently focused terminal pane (receives keyboard focus and is replaced by plain sidebar click).
-    public var focusedProcess: ProcessSelection?
+    public var focusedProcess: ProcessSelection? {
+        didSet {
+            if let focusedProcess, focusedProcess != oldValue {
+                sessions[focusedProcess]?.acknowledgeProgramStatus()
+            }
+        }
+    }
 
     /// Terminal font size shared across panes (`Cmd+=` / `Cmd+-` / `Cmd+0`).
     public static let defaultTerminalFontSize: Double = 12.5
@@ -450,7 +456,8 @@ public final class WorkspaceState {
         focusedProcess = last
     }
 
-    /// All currently unhealthy processes (`ERR[n]` or non-zero `EXITED[code]`) in sidebar display order.
+    /// All processes currently needing attention (`ERR[n]`, OSC 7501 `blocked`/`error`,
+    /// or non-zero `EXITED[code]`) in sidebar display order.
     public var unhealthyProcesses: [ProcessSelection] {
         var result: [ProcessSelection] = []
         for project in projects {

@@ -23,9 +23,12 @@ public enum GhosttyTerminalError: Error, LocalizedError, Sendable {
 ///
 /// Documentation: https://lib.ghostty.org/vt/
 public final class GhosttyTerminalEngine: @unchecked Sendable {
-    /// Bridges C `write_pty` callbacks (e.g. DSR/DA replies) back to a Swift closure safely.
+    /// Bridges C callbacks (DSR/DA `write_pty`, OSC 7501 program status, semantic prompt)
+    /// back to Swift closures safely.
     private final class CallbackBridge {
         var onWritePty: (@Sendable (Data) -> Void)?
+        var onProgramStatus: (@Sendable (ProgramStatusReport) -> Void)?
+        var onPromptStart: (@Sendable () -> Void)?
     }
 
     // Frozen bit layout of `GhosttyStyleFlags` (see `ghostty/vt/style.h` lines 126-169).
@@ -136,6 +139,8 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
 
     deinit {
         terminalLock.lock()
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, nil)
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, nil)
         ghostty_key_event_free(keyEvent)
@@ -150,6 +155,22 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
     public func setWritePtyHandler(_ handler: (@Sendable (Data) -> Void)?) {
         terminalLock.lock()
         callbackBridge.onWritePty = handler
+        terminalLock.unlock()
+    }
+
+    /// Registers a callback for OSC 7501 Program Status reports.
+    /// Because the underlying `libghostty-vt` callback is active, capability queries (`ESC ] 7501 ; ? ST`)
+    /// are automatically answered through `write_pty`.
+    public func setProgramStatusHandler(_ handler: (@Sendable (ProgramStatusReport) -> Void)?) {
+        terminalLock.lock()
+        callbackBridge.onProgramStatus = handler
+        terminalLock.unlock()
+    }
+
+    /// Registers a callback invoked when a shell emits a semantic prompt start (`OSC 133 ; A`).
+    public func setPromptStartHandler(_ handler: (@Sendable () -> Void)?) {
+        terminalLock.lock()
+        callbackBridge.onPromptStart = handler
         terminalLock.unlock()
     }
 
@@ -640,6 +661,47 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
             GHOSTTY_TERMINAL_OPT_WRITE_PTY,
             unsafeBitCast(writePtyCallback, to: UnsafeRawPointer.self)
         )
+
+        // OSC 7501 Program Status callback. Setting this also enables automatic capability
+        // query replies (`ESC ] 7501 ; ? ST`) via `write_pty`.
+        let programStatusCallback: GhosttyTerminalProgramStatusFn = { _, userdata, reportPtr in
+            guard let userdata, let reportPtr else { return }
+            let bridge = Unmanaged<CallbackBridge>.fromOpaque(userdata).takeUnretainedValue()
+            guard let handler = bridge.onProgramStatus else { return }
+
+            let raw = reportPtr.pointee
+            guard let state = GhosttyTerminalEngine.mapProgramStatusState(raw.state) else { return }
+            let kind = GhosttyTerminalEngine.mapProgramStatusKind(raw.kind)
+            let progress: Int? = (raw.progress >= 0 && raw.progress <= 100) ? Int(raw.progress) : nil
+
+            let report = ProgramStatusReport(
+                state: state,
+                kind: kind,
+                progress: progress,
+                id: GhosttyTerminalEngine.string(from: raw.id),
+                app: GhosttyTerminalEngine.string(from: raw.app),
+                title: GhosttyTerminalEngine.string(from: raw.title),
+                message: GhosttyTerminalEngine.string(from: raw.message)
+            )
+            handler(report)
+        }
+        _ = ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS,
+            unsafeBitCast(programStatusCallback, to: UnsafeRawPointer.self)
+        )
+
+        let semanticPromptCallback: GhosttyTerminalSemanticPromptFn = { _, userdata, eventPtr in
+            guard let userdata, let eventPtr else { return }
+            guard eventPtr.pointee.kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_START else { return }
+            let bridge = Unmanaged<CallbackBridge>.fromOpaque(userdata).takeUnretainedValue()
+            bridge.onPromptStart?()
+        }
+        _ = ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT,
+            unsafeBitCast(semanticPromptCallback, to: UnsafeRawPointer.self)
+        )
     }
 
     private func readCellText(scratch: inout [UInt8]) -> String {
@@ -703,6 +765,44 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
             return .hollowBlock
         default:
             return .block
+        }
+    }
+
+    private static func string(from ghosttyString: GhosttyString) -> String {
+        guard let ptr = ghosttyString.ptr, ghosttyString.len > 0 else { return "" }
+        let buffer = UnsafeBufferPointer(start: ptr, count: ghosttyString.len)
+        return String(decoding: buffer, as: UTF8.self)
+    }
+
+    private static func mapProgramStatusState(_ state: GhosttyProgramStatusState) -> ProgramStatusState? {
+        switch state {
+        case GHOSTTY_PROGRAM_STATUS_STATE_IDLE:
+            return .idle
+        case GHOSTTY_PROGRAM_STATUS_STATE_WORKING:
+            return .working
+        case GHOSTTY_PROGRAM_STATUS_STATE_DONE:
+            return .done
+        case GHOSTTY_PROGRAM_STATUS_STATE_BLOCKED:
+            return .blocked
+        case GHOSTTY_PROGRAM_STATUS_STATE_ERROR:
+            return .error
+        case GHOSTTY_PROGRAM_STATUS_STATE_CLEAR:
+            return .clear
+        default:
+            return nil
+        }
+    }
+
+    private static func mapProgramStatusKind(_ kind: GhosttyProgramStatusKind) -> ProgramStatusKind {
+        switch kind {
+        case GHOSTTY_PROGRAM_STATUS_KIND_PERMISSION:
+            return .permission
+        case GHOSTTY_PROGRAM_STATUS_KIND_QUESTION:
+            return .question
+        case GHOSTTY_PROGRAM_STATUS_KIND_AUTH:
+            return .auth
+        default:
+            return .none
         }
     }
 }

@@ -197,10 +197,19 @@ private struct TerminalPaneView: View {
                 workspace.focusProcess(selection)
             }
 
-            statusLabel(status: status, hasWarning: session?.hasWarning ?? false)
-                .fixedSize(horizontal: true, vertical: false)
+            statusLabel(
+                status: status,
+                hasWarning: session?.hasWarning ?? false,
+                programStatus: session?.programStatus
+            )
+            .fixedSize(horizontal: true, vertical: false)
 
-            if !isMultiPane {
+            if let summary = session?.programStatus?.displaySummary, !summary.isEmpty {
+                Text(summary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else if !isMultiPane {
                 Text(entry.command)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -277,16 +286,39 @@ private struct TerminalPaneView: View {
     }
 
     @ViewBuilder
-    private func statusLabel(status: ProcessStatus, hasWarning: Bool) -> some View {
+    private func statusLabel(
+        status: ProcessStatus,
+        hasWarning: Bool,
+        programStatus: ProgramStatusRecord?
+    ) -> some View {
         switch status {
         case .running:
-            if hasWarning {
+            if programStatus?.state == .working, let progress = programStatus?.progress {
+                Text("Running \(progress)%")
+                    .monospacedDigit()
+                    .foregroundStyle(.green)
+            } else if programStatus?.state == .done {
+                Text("Done")
+                    .foregroundStyle(.green)
+            } else if hasWarning {
                 Text(isMultiPane ? "Warning" : "Running (warning)")
                     .foregroundStyle(.orange)
             } else {
                 Text("Running")
                     .foregroundStyle(.green)
             }
+        case let .needsAttention(kind):
+            if let progress = programStatus?.progress {
+                Text("\(kind.headerLabel) \(progress)%")
+                    .monospacedDigit()
+                    .foregroundStyle(.orange)
+            } else {
+                Text(kind.headerLabel)
+                    .foregroundStyle(.orange)
+            }
+        case .programError:
+            Text("Error")
+                .foregroundStyle(.red)
         case .stopping:
             Text("Stopping…")
                 .foregroundStyle(.secondary)

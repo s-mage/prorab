@@ -217,6 +217,26 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
         handler?()
     }
 
+    /// Jumps to the top of the scrollback buffer.
+    public func scrollToTop() {
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP
+
+        terminalLock.lock()
+        _ = ghostty_terminal_scroll_viewport(terminal, behavior)
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+    }
+
+    /// Clears both the visible screen and scrollback history without resetting active VT modes
+    /// (DEC 2004 bracketed paste, application cursor keys, etc.).
+    public func clearScreenAndScrollback() {
+        // ED 2 (clear screen) + ED 3 (clear scrollback) + CUP (cursor home).
+        feed(Data("\u{1B}[2J\u{1B}[3J\u{1B}[H".utf8))
+    }
+
     /// Returns how many rows above the live bottom the viewport is currently scrolled.
     public func scrollOffsetFromBottom() -> Int {
         terminalLock.lock()

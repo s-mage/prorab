@@ -6,13 +6,14 @@ import VilicusCore
 /// https://developer.apple.com/documentation/swiftui/nsviewrepresentable
 struct TerminalView: NSViewRepresentable {
     let session: ProcessSession
+    let fontSize: CGFloat
     let isFocusedPane: Bool
     let onDidFocus: () -> Void
     let onKeyboardFocusChanged: (Bool) -> Void
     let onRestartRequested: () -> Void
 
     func makeNSView(context: Context) -> TerminalNSView {
-        let view = TerminalNSView()
+        let view = TerminalNSView(fontSize: fontSize)
         view.attach(
             session: session,
             isFocusedPane: isFocusedPane,
@@ -24,6 +25,7 @@ struct TerminalView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: TerminalNSView, context: Context) {
+        nsView.updateFontSize(fontSize)
         nsView.attach(
             session: session,
             isFocusedPane: isFocusedPane,

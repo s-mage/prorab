@@ -115,4 +115,65 @@ struct MultiPaneLayoutTests {
         #expect(reloaded.activeProcesses.isEmpty)
         #expect(reloaded.focusedProcess == nil)
     }
+
+    @MainActor
+    @Test("Cycles open panes, jumps by index, jumps to unhealthy processes, and zooms font size")
+    func hotkeyNavigationAndZoom() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vilicus-hotkeys-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let procfileURL = dir.appendingPathComponent("Procfile")
+        try "ok: sleep 30\nfail1: exit 1\nfail2: exit 2\n".write(to: procfileURL, atomically: true, encoding: .utf8)
+
+        let state = WorkspaceState(spawnsProcesses: true, shell: "/bin/sh", logsDirectory: nil)
+        defer { state.stopAllProcessesSynchronously() }
+
+        let project = try #require(state.addProject(url: procfileURL))
+        state.runProject(id: project.id)
+        state.activateProject(id: project.id)
+
+        let ok = ProcessSelection(projectID: project.id, entryID: "ok")
+        let fail1 = ProcessSelection(projectID: project.id, entryID: "fail1")
+        let fail2 = ProcessSelection(projectID: project.id, entryID: "fail2")
+
+        // Pane cycling (Cmd+] / Cmd+[) and direct index jump (Cmd+1..9)
+        #expect(state.focusedProcess == ok)
+        state.focusAdjacentPane(offset: 1)
+        #expect(state.focusedProcess == fail1)
+        state.focusAdjacentPane(offset: -1)
+        #expect(state.focusedProcess == ok)
+        state.focusAdjacentPane(offset: -1)
+        #expect(state.focusedProcess == fail2)
+        state.focusPane(at: 1)
+        #expect(state.focusedProcess == fail1)
+        state.focusLastPane()
+        #expect(state.focusedProcess == fail2)
+
+        // Wait for fail1 and fail2 to exit non-zero, then verify Cmd+Shift+E jump cycling.
+        let deadline = Date().addingTimeInterval(4)
+        while Date() < deadline && state.unhealthyProcesses.count < 2 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(state.unhealthyProcesses == [fail1, fail2])
+
+        state.deactivateAllPanes()
+        #expect(state.focusNextUnhealthyProcess() == fail1)
+        #expect(state.focusedProcess == fail1)
+        #expect(state.focusNextUnhealthyProcess() == fail2)
+        #expect(state.focusedProcess == fail2)
+        #expect(state.focusNextUnhealthyProcess() == fail1)
+
+        // Font zoom clamping (Cmd+= / Cmd+- / Cmd+0)
+        #expect(state.terminalFontSize == WorkspaceState.defaultTerminalFontSize)
+        state.increaseTerminalFontSize()
+        #expect(state.terminalFontSize == WorkspaceState.defaultTerminalFontSize + 1.0)
+        state.resetTerminalFontSize()
+        #expect(state.terminalFontSize == WorkspaceState.defaultTerminalFontSize)
+        for _ in 0..<40 { state.decreaseTerminalFontSize() }
+        #expect(state.terminalFontSize == WorkspaceState.minTerminalFontSize)
+        for _ in 0..<40 { state.increaseTerminalFontSize() }
+        #expect(state.terminalFontSize == WorkspaceState.maxTerminalFontSize)
+    }
 }

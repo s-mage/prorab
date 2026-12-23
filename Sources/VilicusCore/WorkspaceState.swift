@@ -41,6 +41,12 @@ public final class WorkspaceState {
     /// Currently focused terminal pane (receives keyboard focus and is replaced by plain sidebar click).
     public var focusedProcess: ProcessSelection?
 
+    /// Terminal font size shared across panes (`Cmd+=` / `Cmd+-` / `Cmd+0`).
+    public static let defaultTerminalFontSize: Double = 12.5
+    public static let minTerminalFontSize: Double = 9.0
+    public static let maxTerminalFontSize: Double = 28.0
+    public private(set) var terminalFontSize: Double = WorkspaceState.defaultTerminalFontSize
+
     /// Backwards-compatible alias for the focused pane. Setting it opens/focuses that single slot.
     public var selectedProcess: ProcessSelection? {
         get { focusedProcess }
@@ -414,6 +420,78 @@ public final class WorkspaceState {
     public var allActivePanesShareOneProject: Bool {
         guard let firstProject = activeProcesses.first?.projectID else { return true }
         return activeProcesses.allSatisfy { $0.projectID == firstProject }
+    }
+
+    public var focusedProjectID: UUID? {
+        focusedProcess?.projectID
+    }
+
+    /// Moves focus forward or backward through currently open panes (wrapping around).
+    public func focusAdjacentPane(offset: Int) {
+        guard !activeProcesses.isEmpty else { return }
+        guard let focused = focusedProcess, let current = activeProcesses.firstIndex(of: focused) else {
+            focusedProcess = activeProcesses.first
+            return
+        }
+        let count = activeProcesses.count
+        let next = ((current + offset) % count + count) % count
+        focusedProcess = activeProcesses[next]
+    }
+
+    /// Focuses the 0-based open pane slot (used by `Cmd+1`...`Cmd+8`).
+    public func focusPane(at index: Int) {
+        guard activeProcesses.indices.contains(index) else { return }
+        focusedProcess = activeProcesses[index]
+    }
+
+    /// Focuses the last open pane (used by `Cmd+9`, matching macOS browsers and terminals).
+    public func focusLastPane() {
+        guard let last = activeProcesses.last else { return }
+        focusedProcess = last
+    }
+
+    /// All currently unhealthy processes (`ERR[n]` or non-zero `EXITED[code]`) in sidebar display order.
+    public var unhealthyProcesses: [ProcessSelection] {
+        var result: [ProcessSelection] = []
+        for project in projects {
+            for entry in loadedProcesses[project.id] ?? [] {
+                let selection = ProcessSelection(projectID: project.id, entryID: entry.id)
+                if status(for: selection).isUnhealthy {
+                    result.append(selection)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Cycles focus to the next unhealthy process (`ERR[n]` or non-zero `EXITED[code]`),
+    /// opening its pane if it is not already visible.
+    @discardableResult
+    public func focusNextUnhealthyProcess() -> ProcessSelection? {
+        let unhealthy = unhealthyProcesses
+        guard !unhealthy.isEmpty else { return nil }
+
+        let target: ProcessSelection
+        if let focused = focusedProcess, let index = unhealthy.firstIndex(of: focused) {
+            target = unhealthy[(index + 1) % unhealthy.count]
+        } else {
+            target = unhealthy[0]
+        }
+
+        activateProcess(target, additive: false)
+        return target
+    }
+
+    public func increaseTerminalFontSize() {
+        terminalFontSize = min(Self.maxTerminalFontSize, terminalFontSize + 1.0)
+    }
+
+    public func decreaseTerminalFontSize() {
+        terminalFontSize = max(Self.minTerminalFontSize, terminalFontSize - 1.0)
+    }
+
+    public func resetTerminalFontSize() {
+        terminalFontSize = Self.defaultTerminalFontSize
     }
 
     public func details(for selection: ProcessSelection) -> (project: ProjectEntry, entry: ProcfileEntry)? {

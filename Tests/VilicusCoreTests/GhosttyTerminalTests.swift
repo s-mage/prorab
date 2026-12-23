@@ -125,4 +125,26 @@ struct GhosttyTerminalTests {
         #expect(snap.grid[0][0].style.foreground == TerminalRGB(hex: 0xc82829))
         #expect(snap.grid[0][1].style.foreground == TerminalRGB(hex: 0xf3f3f3))
     }
+
+    @Test("Clears screen and scrollback without resetting active VT modes")
+    func clearsScreenAndScrollbackPreservingModes() throws {
+        let engine = try GhosttyTerminalEngine(cols: 30, rows: 5)
+        engine.feed(Data("\u{1B}[?2004h".utf8))
+        for i in 1...15 {
+            engine.feed(Data("line-\(i)\r\n".utf8))
+        }
+        engine.scroll(deltaRows: -3)
+        #expect(engine.scrollOffsetFromBottom() == 3)
+
+        engine.clearScreenAndScrollback()
+        let snap = engine.snapshot()
+        #expect(snap.scrollOffsetFromBottom == 0)
+        #expect(snap.cursor.x == 0 && snap.cursor.y == 0)
+        let allText = snap.grid.flatMap { $0.map(\.text) }.joined().trimmingCharacters(in: .whitespaces)
+        #expect(allText.isEmpty)
+
+        // DEC mode 2004 (bracketed paste) must still be active after Cmd+K clear.
+        let pasted = String(decoding: engine.encodePaste("ok"), as: UTF8.self)
+        #expect(pasted == "\u{1B}[200~ok\u{1B}[201~")
+    }
 }

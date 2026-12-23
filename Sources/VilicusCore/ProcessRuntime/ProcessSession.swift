@@ -332,6 +332,16 @@ public final class ProcessSession: Identifiable {
         scrollOffsetFromBottom = 0
     }
 
+    public func scrollToTop() {
+        terminal.scrollToTop()
+        scrollOffsetFromBottom = terminal.scrollOffsetFromBottom()
+    }
+
+    public func clearTerminal() {
+        terminal.clearScreenAndScrollback()
+        scrollOffsetFromBottom = 0
+    }
+
     public func setSelection(startCol: Int, startRow: Int, endCol: Int, endRow: Int) {
         terminal.setSelection(startCol: startCol, startRow: startRow, endCol: endCol, endRow: endRow)
     }

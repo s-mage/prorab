@@ -13,15 +13,16 @@ final class TerminalNSView: NSView {
     private static let verticalPadding: CGFloat = 8
     private static let redrawInterval: TimeInterval = 1.0 / 60.0
 
-    private let regularFont: NSFont
-    private let boldFont: NSFont
-    private let italicFont: NSFont
-    private let boldItalicFont: NSFont
+    private var currentFontSize: CGFloat
+    private var regularFont: NSFont
+    private var boldFont: NSFont
+    private var italicFont: NSFont
+    private var boldItalicFont: NSFont
 
-    private let cellWidth: CGFloat
-    private let cellHeight: CGFloat
-    private let fontAscent: CGFloat
-    private let fontDescent: CGFloat
+    private var cellWidth: CGFloat
+    private var cellHeight: CGFloat
+    private var fontAscent: CGFloat
+    private var fontDescent: CGFloat
 
     private var session: ProcessSession?
     private var onRestartRequested: (() -> Void)?
@@ -45,16 +46,41 @@ final class TerminalNSView: NSView {
     override var isOpaque: Bool { true }
 
     init(fontSize: CGFloat = 12.5) {
+        let metrics = Self.buildFontMetrics(size: fontSize)
+        self.currentFontSize = fontSize
+        self.regularFont = metrics.regular
+        self.boldFont = metrics.bold
+        self.italicFont = metrics.italic
+        self.boldItalicFont = metrics.boldItalic
+        self.fontAscent = metrics.ascent
+        self.fontDescent = metrics.descent
+        self.cellWidth = metrics.cellWidth
+        self.cellHeight = metrics.cellHeight
+
+        super.init(frame: .zero)
+        wantsLayer = true
+        // macOS 14+ defaults NSView.clipsToBounds to false; without clipping, a view filling
+        // dirtyRect can paint over sibling split panes, headers, and dividers.
+        clipsToBounds = true
+    }
+
+    private struct FontMetrics {
+        let regular: NSFont
+        let bold: NSFont
+        let italic: NSFont
+        let boldItalic: NSFont
+        let ascent: CGFloat
+        let descent: CGFloat
+        let cellWidth: CGFloat
+        let cellHeight: CGFloat
+    }
+
+    private static func buildFontMetrics(size fontSize: CGFloat) -> FontMetrics {
         let base = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         let bold = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
         let manager = NSFontManager.shared
         let italic = manager.convert(base, toHaveTrait: .italicFontMask)
         let boldItalic = manager.convert(bold, toHaveTrait: .italicFontMask)
-
-        self.regularFont = base
-        self.boldFont = bold
-        self.italicFont = italic
-        self.boldItalicFont = boldItalic
 
         let ctFont = base as CTFont
         let ascent = CTFontGetAscent(ctFont)
@@ -67,16 +93,32 @@ final class TerminalNSView: NSView {
         CTFontGetGlyphsForCharacters(ctFont, &char, &glyph, 1)
         CTFontGetAdvancesForGlyphs(ctFont, .horizontal, &glyph, &advance, 1)
 
-        self.fontAscent = ceil(ascent)
-        self.fontDescent = ceil(descent)
-        self.cellWidth = max(6, ceil(advance.width))
-        self.cellHeight = max(12, ceil(ascent + descent + leading + 2))
+        return FontMetrics(
+            regular: base,
+            bold: bold,
+            italic: italic,
+            boldItalic: boldItalic,
+            ascent: ceil(ascent),
+            descent: ceil(descent),
+            cellWidth: max(5, ceil(advance.width)),
+            cellHeight: max(10, ceil(ascent + descent + leading + 2))
+        )
+    }
 
-        super.init(frame: .zero)
-        wantsLayer = true
-        // macOS 14+ defaults NSView.clipsToBounds to false; without clipping, a view filling
-        // dirtyRect can paint over sibling split panes, headers, and dividers.
-        clipsToBounds = true
+    func updateFontSize(_ fontSize: CGFloat) {
+        guard abs(fontSize - currentFontSize) > 0.01 else { return }
+        let metrics = Self.buildFontMetrics(size: fontSize)
+        currentFontSize = fontSize
+        regularFont = metrics.regular
+        boldFont = metrics.bold
+        italicFont = metrics.italic
+        boldItalicFont = metrics.boldItalic
+        fontAscent = metrics.ascent
+        fontDescent = metrics.descent
+        cellWidth = metrics.cellWidth
+        cellHeight = metrics.cellHeight
+        syncTerminalSize()
+        markDirty()
     }
 
     @available(*, unavailable)
@@ -223,7 +265,21 @@ final class TerminalNSView: NSView {
                 pasteFromClipboard()
                 return true
             }
-            // Let all other Cmd shortcuts (Cmd+O, Cmd+Q, Cmd+Shift+R, etc.) reach the menu bar.
+            if chars == "a" {
+                selectAllViewport()
+                return true
+            }
+            if event.keyCode == 0x7E { // Cmd+Up -> top of scrollback
+                session?.scrollToTop()
+                markDirty()
+                return true
+            }
+            if event.keyCode == 0x7D { // Cmd+Down -> bottom of scrollback
+                session?.scrollToBottom()
+                markDirty()
+                return true
+            }
+            // Let all other Cmd shortcuts (Cmd+W, Cmd+R, Cmd+K, Cmd+O, Cmd+Q, etc.) reach the menu bar.
             return false
         }
 
@@ -289,6 +345,18 @@ final class TerminalNSView: NSView {
 
     @objc func paste(_ sender: Any?) {
         pasteFromClipboard()
+    }
+
+    @objc override func selectAll(_ sender: Any?) {
+        selectAllViewport()
+    }
+
+    private func selectAllViewport() {
+        guard let session else { return }
+        let snap = cachedSnapshot ?? session.snapshot()
+        guard snap.cols > 0, snap.rows > 0 else { return }
+        session.setSelection(startCol: 0, startRow: 0, endCol: snap.cols - 1, endRow: snap.rows - 1)
+        markDirty()
     }
 
     private func copySelection() {

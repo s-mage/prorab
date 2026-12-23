@@ -135,6 +135,7 @@ private struct TerminalPaneView: View {
                 if let session {
                     TerminalView(
                         session: session,
+                        fontSize: CGFloat(workspace.terminalFontSize),
                         isFocusedPane: isFocused,
                         onDidFocus: {
                             if workspace.focusedProcess != selection {

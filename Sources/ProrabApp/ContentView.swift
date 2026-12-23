@@ -18,18 +18,114 @@ struct ContentView: View {
     @Binding var isSidebarVisible: Bool
 
     var body: some View {
-        HSplitView {
-            if isSidebarVisible {
-                SidebarView(workspace: workspace)
+        if workspace.projects.isEmpty {
+            WelcomeEmptyView(workspace: workspace)
+                .ignoresSafeArea(.all, edges: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .textBackgroundColor))
+        } else {
+            HSplitView {
+                if isSidebarVisible {
+                    SidebarView(workspace: workspace)
+                        .ignoresSafeArea(.all, edges: .top)
+                        .frame(minWidth: 230, idealWidth: 270, maxWidth: 420)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                }
+
+                ProcessDetailView(workspace: workspace, isSidebarVisible: isSidebarVisible)
                     .ignoresSafeArea(.all, edges: .top)
-                    .frame(minWidth: 230, idealWidth: 270, maxWidth: 420)
-                    .background(Color(nsColor: .windowBackgroundColor))
+                    .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .textBackgroundColor))
+            }
+        }
+    }
+}
+
+/// Clean single-pane welcome state shown when no Procfiles have been registered yet.
+private struct WelcomeEmptyView: View {
+    var workspace: WorkspaceState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TitlebarInteractionView()
+                .frame(height: ProrabChrome.topBarHeight)
+
+            if let storageError = workspace.storageError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(storageError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Button {
+                        workspace.storageError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss error")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.orange.opacity(0.14))
             }
 
-            ProcessDetailView(workspace: workspace, isSidebarVisible: isSidebarVisible)
-                .ignoresSafeArea(.all, edges: .top)
-                .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .textBackgroundColor))
+            Spacer(minLength: 0)
+
+            VStack(spacing: 20) {
+                ProrabLogoView(variant: .hero, height: 76)
+
+                VStack(spacing: 8) {
+                    Button {
+                        workspace.addProjects(urls: ProcfilePicker.pickFiles())
+                    } label: {
+                        Label("Add Procfile…", systemImage: "plus")
+                            .font(.system(size: 13, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ProrabPalette.vermilion)
+                    .controlSize(.large)
+
+                    Text("or press ⌘O")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(24)
+
+            Spacer(minLength: 0)
+
+            if let removed = workspace.lastRemovedProject {
+                Divider()
+                HStack(spacing: 8) {
+                    Text("Removed \(removed.project.displayName)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Button("Undo") {
+                        workspace.undoLastRemoval()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ProrabPalette.vermilion)
+                    Button {
+                        workspace.dismissUndoBanner()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss undo notice")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
         }
     }
 }

@@ -34,6 +34,9 @@ cp "${CLI_BIN}" "${MACOS_DIR}/prorab"
 if [[ -f "${ROOT_DIR}/skills/prorab/SKILL.md" ]]; then
     cp "${ROOT_DIR}/skills/prorab/SKILL.md" "${RESOURCES_DIR}/SKILL.md"
 fi
+if [[ -f "${ROOT_DIR}/assets/AppIcon.icns" ]]; then
+    cp "${ROOT_DIR}/assets/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+fi
 
 cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -44,6 +47,8 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>ProrabApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>local.prorab.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -69,5 +74,6 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 PLIST
 
 codesign --force --sign - --deep "${APP_DIR}"
+touch "${APP_DIR}"
 echo "Built app: ${APP_DIR}"
 echo "Bundled CLI: ${MACOS_DIR}/prorab"

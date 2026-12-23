@@ -12,9 +12,7 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             // Top bar aligned with the macOS traffic lights and the detail pane header bar.
             HStack(spacing: 6) {
-                Text(ProrabInfo.appName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
+                ProrabLogoView(height: 22)
                 Spacer(minLength: 0)
             }
             .padding(.leading, ProrabChrome.trafficLightInset)

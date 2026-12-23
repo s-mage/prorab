@@ -80,19 +80,23 @@ struct ProcessDetailView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        if workspace.projects.isEmpty {
-            ContentUnavailableView(
-                ProrabInfo.appName,
-                systemImage: "terminal",
-                description: Text("Click “Add Procfile…” to register a project.")
-            )
-        } else {
-            ContentUnavailableView(
-                "No Active Panes",
-                systemImage: "rectangle.split.2x2",
-                description: Text("Click a process tab to view it, Cmd+Click to open alongside, or click a project name to show/hide all its tabs.")
-            )
+        VStack(spacing: 14) {
+            ProrabLogoView(variant: .hero, height: 56)
+
+            if workspace.projects.isEmpty {
+                Text("Click “Add Procfile…” to register a project.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                Text("Click a process tab to view it, Cmd+Click to open alongside, or click a project name to show/hide all its tabs.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
         }
+        .padding(24)
     }
 }
 

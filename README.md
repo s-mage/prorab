@@ -1,9 +1,14 @@
-Prorab
-======
+<img src="assets/logo.svg" alt="Prorab" width="264">
+
+# Prorab
 
 Yet another foreman GUI.
 
 Name: *прораб* (prorab) — Russian for foreman (*производитель работ*, works superintendent).
+
+<video src="prorab-demo.mp4" controls muted playsinline width="100%">
+  <a href="prorab-demo.mp4">Watch demo (prorab-demo.mp4)</a>
+</video>
 
 Foreman Procfile format is a convenion in Ruby on Rails world. It's a list of commands to run for the project. Ruby is also an interpreted language, which means you should be able to put a breakpoint into it and the terminal would need to be interactive for you to resume the execution.
 

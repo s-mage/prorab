@@ -7,7 +7,7 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 ## Current Status
 
 - **Last updated:** 2026-12-23
-- **Next step:** All 9 core incremental steps, UI audit refinements, hotkeys, and OSC 7501 Program Status support are complete! Ready for manual testing or items under **Later (after Step 9)**.
+- **Next step:** All 12 incremental steps (core app, OSC 7501, hotkeys, Unix socket Control API, `vilicus` CLI, and portable agent skill) are complete and verified! Ready for manual testing or items under **Later (after Step 12)**.
 - **Manual checkpoints requested by user:** after **Step 4** *(passed)* and after **Step 8** *(passed)*
 
 ## Environment & Versions (checked 2026-12-22)
@@ -125,13 +125,40 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
   - **3-tier process lifecycle:** `Cmd+R` / `Cmd+.` start/restart or stop focused process; `Cmd+Option+R` / `Cmd+Option+.` reload & restart or stop focused project; `Cmd+Shift+R` / `Cmd+Shift+.` start all or stop all projects.
   - **Terminal & diagnostics:** `Cmd+K` clear terminal (mode-preserving), `Cmd+Up` / `Cmd+Down` scroll to top/bottom, `Cmd+A` / `Cmd+C` / `Cmd+V` select/copy/paste, `Cmd+=` / `Cmd+-` / `Cmd+0` zoom terminal font, `Cmd+Shift+C` copy last error, `Cmd+Option+C` copy log path, `Cmd+O` add Procfile, `Cmd+Z` undo remove project, `Enter` start/restart stopped or exited tab.
 
-### Later (after Step 9)
-- [ ] `MenuBarExtra` top bar health icon + quick jump menu to unhealthy/blocked processes.
-- [ ] `UNUserNotificationCenter` notifications for reliable failure and OSC 7501 `blocked`/`error` transitions (debounced, suppressed when focused).
+### Step 10 — Local Control API (Unix Domain Socket inside `Vilicus.app`)
+- [x] Add a lightweight newline-delimited JSON control server in `VilicusCore` listening on a user-only (`0600`) Unix domain socket at `~/Library/Application Support/Vilicus/control.sock` (no TCP ports, zero port collisions, automatic stale-socket cleanup on launch and unlink on quit).
+- [x] Expose read + lifecycle operations backed directly by `WorkspaceState`:
+  - `status`: returns all projects (or filtered by working directory / project name) with each process's name, command, `ProcessStatus`, `hasWarning`, OSC 7501 `programStatus` (`state`, `kind`, `progress`, `app`, `title`, `message`), `lastErrorExcerpt`, and `logFilePath`.
+  - `logs`: returns last `N` lines of a process's ANSI-stripped rolling log (or its `lastErrorExcerpt` / log path).
+  - `start` / `stop` / `restart` / `reload`: controls a single process, a whole project, or all projects, and optionally registers a `Procfile` path on the fly (`start <path>` / `restart <path>`) if not yet added, with optional bounded `wait` so callers can wait for a watcher build cycle or immediate boot failure to settle.
+- [x] **Verify:** Unit + integration tests in `ControlServerTests` connect over a temporary Unix socket, query status (including `ERR[n]` and OSC 7501 `blocked`/`error`), read logs, register-and-start/restart a Procfile path, and run start/stop/restart/reload end-to-end.
+
+### Step 11 — `vilicus` CLI (for both humans and LLMs)
+- [x] Add a `vilicus` executable target (`VilicusCLI`) in `Package.swift` and bundle/install helper (`Vilicus.app/Contents/MacOS/vilicus` + `scripts/install-cli.sh` symlink helper for `~/.local/bin/vilicus` or custom directory).
+- [x] Auto-detect the target project from the caller's current working directory (`cwd` matching a registered project root or subdirectory), with `--project <name>` and `--all` overrides.
+- [x] Commands (compact, token-efficient text by default; `--json` for structured output):
+  - `vilicus status [--project <name> | --all] [--json]` — shows what is running, stopped, errored (`ERR[n]`, `EXITED[code]`), or waiting on human input (`ALLOW`/`ASK`/`AUTH`/`INPUT`), plus OSC 7501 messages and log paths.
+  - `vilicus logs <process> [--project <name>] [--lines N] [--errors] [--path]` — tails recent ANSI-stripped output or prints the latest captured error excerpt without grepping raw terminals or restarting servers.
+  - `vilicus start [<process> | <procfile-path> | --all] [--project <name>] [--wait <seconds>]` and `vilicus restart [<process> | <procfile-path> | --all] [--project <name>] [--wait <seconds>]` — lets agents or humans start/restart a process or project, or pass a `Procfile` path to register and run/restart it in one command; plus `vilicus stop [<process> | --all]` and `vilicus reload [--project <name>]`.
+  - `vilicus check [--project <name> | --all] [--wait <seconds>] [--json]` — verification command that exits `0` when all running/managed processes are healthy, or exits non-zero with a concise failure/attention summary (designed both for agents checking their work before finishing and for agent `Stop` / completion hooks).
+- [x] Clear, actionable error when `Vilicus.app` is not running (exit code `3` + message; never silently spawns orphan background servers outside the GUI).
+- [x] **Verify:** Automated CLI integration tests (`VilicusCLITests`) exercise `status`, `logs`, `start <path>`, `restart <path>`, `reload`, `check` exit codes, `cwd` auto-detection, and `--json` output against a live test `ControlServer`.
+
+### Step 12 — Portable Agent Skill & Harness Integration
+- [x] Author a portable agent skill at `skills/vilicus/SKILL.md` (compatible with Antigravity, Claude Code, Codex, Cursor, Gemini CLI, etc.) teaching LLMs:
+  1. **Inspect first:** Run `vilicus status` before starting any dev server, worker, or watcher (`rails s`, `sidekiq`, `tsc --watch`, `esbuild --watch`) — never kill or spawn duplicate processes inside the agent's own shell when Vilicus already manages them.
+  2. **Debug via Vilicus:** Use `vilicus logs <proc> --errors` / `--lines N` to inspect build errors or crashes.
+  3. **Manage lifecycle cleanly:** Use `vilicus restart <proc> --wait`, `vilicus reload`, or `vilicus start <Procfile>` after dependency updates (`Gemfile`, `package.json`), migrations, or `Procfile` edits.
+  4. **Verify before finishing:** Run `vilicus check` before concluding a task so watcher compilation errors, crashes, or OSC 7501 `blocked`/`error` prompts are caught immediately.
+- [x] Add `vilicus skill [--install [dir]]` helper (verified byte-for-byte against `skills/vilicus/SKILL.md`, also bundled in `Vilicus.app/Contents/Resources/SKILL.md`) + concise `AGENTS.md` / Claude Code `Stop`-hook recipe (`vilicus check` at turn end) in `docs/agent-integration.md`.
+- [x] **Verify:** Automated dry-run test exercises the skill workflow against `examples/osc7501-demo/Procfile` (`start ./Procfile`, `logs error --errors`, `check` exit code `1` -> `stop` -> `check` exit code `0`); **44/44 tests passing** and `build/Vilicus.app` rebuilt & signed.
+
+### Later (after Step 12)
 - [ ] Configurable terminal color themes (light/dark presets, Boring Tomorrow default, WezTerm/Ghostty theme file import, follow system appearance).
-- [ ] Settings window (shell path, font family/size, color theme, scrollback limit, Option-as-Meta, log cap, notification preferences).
+- [ ] Settings window (shell path, font family/size, color theme, scrollback limit, Option-as-Meta, log cap).
 - [ ] Stress test: 6 projects, 30+ processes (Rails server, Sidekiq, AnyCable, `tsc --watch`, `esbuild --watch` JS/CSS).
 - [ ] `docs/architecture.md` reviewer guide with curated links to Apple, `libghostty-vt`, and POSIX docs.
+- [ ] *(Deferred — needs UX design)* `MenuBarExtra` health indicator & `UNUserNotificationCenter` notifications: must not flicker or spam while an LLM is actively editing/restarting code. Avoid a lazy settings toggle — explore smarter signals instead (e.g. settling/debounce windows over rapid rebuilds, quiet periods after CLI-driven restarts/checks, or alerting only on persistent unresolved failures and OSC 7501 human-attention prompts).
 
 ---
 

@@ -11,7 +11,8 @@ let package = Package(
     ],
     products: [
         .library(name: "VilicusCore", targets: ["VilicusCore"]),
-        .executable(name: "Vilicus", targets: ["VilicusApp"])
+        .executable(name: "VilicusApp", targets: ["VilicusApp"]),
+        .executable(name: "vilicus", targets: ["VilicusCLI"])
     ],
     targets: [
         // Prebuilt universal macOS static library + C headers for libghostty-vt.
@@ -44,6 +45,12 @@ let package = Package(
             name: "VilicusApp",
             dependencies: ["VilicusCore"],
             path: "Sources/VilicusApp"
+        ),
+        // Command-line client for humans and LLM agents (`vilicus status|logs|start|stop|restart|reload|check`).
+        .executableTarget(
+            name: "VilicusCLI",
+            dependencies: ["VilicusCore"],
+            path: "Sources/VilicusCLI"
         )
     ]
 )

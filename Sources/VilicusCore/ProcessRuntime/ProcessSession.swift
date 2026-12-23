@@ -139,6 +139,10 @@ public final class ProcessSession: Identifiable {
             return excerpt
         }
 
+        func flushLog() {
+            logWriter?.flushSynchronously()
+        }
+
         func closeLog() {
             logWriter?.close()
         }
@@ -311,6 +315,10 @@ public final class ProcessSession: Identifiable {
         guard programStatus != nil else { return }
         programStatusStore.acknowledgeDone()
         syncProgramStatusSummary()
+    }
+
+    public func flushLog() {
+        outputPipeline.flushLog()
     }
 
     public func closeLog() {

@@ -23,11 +23,17 @@ if [[ ! -d "${ROOT_DIR}/Vendor/ghostty-vt.xcframework" ]]; then
 fi
 
 swift build -c "${CONFIG}" ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"}
-BIN_PATH="$(swift build -c "${CONFIG}" ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"} --show-bin-path)/Vilicus"
+BIN_DIR="$(swift build -c "${CONFIG}" ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"} --show-bin-path)"
+APP_BIN="${BIN_DIR}/VilicusApp"
+CLI_BIN="${BIN_DIR}/vilicus"
 
 rm -rf "${APP_DIR}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
-cp "${BIN_PATH}" "${MACOS_DIR}/Vilicus"
+cp "${APP_BIN}" "${MACOS_DIR}/VilicusApp"
+cp "${CLI_BIN}" "${MACOS_DIR}/vilicus"
+if [[ -f "${ROOT_DIR}/skills/vilicus/SKILL.md" ]]; then
+    cp "${ROOT_DIR}/skills/vilicus/SKILL.md" "${RESOURCES_DIR}/SKILL.md"
+fi
 
 cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -37,7 +43,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>Vilicus</string>
+    <string>VilicusApp</string>
     <key>CFBundleIdentifier</key>
     <string>local.vilicus.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -63,4 +69,5 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 PLIST
 
 codesign --force --sign - --deep "${APP_DIR}"
-echo "Built: ${APP_DIR}"
+echo "Built app: ${APP_DIR}"
+echo "Bundled CLI: ${MACOS_DIR}/vilicus"

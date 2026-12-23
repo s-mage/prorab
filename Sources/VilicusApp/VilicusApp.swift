@@ -9,6 +9,7 @@ import VilicusCore
 struct VilicusApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var workspace = WorkspaceState(store: .default)
+    @State private var controlServer: ControlServer?
     @State private var isSidebarVisible = true
 
     private var focusedSession: ProcessSession? {
@@ -20,7 +21,23 @@ struct VilicusApp: App {
             ContentView(workspace: workspace, isSidebarVisible: $isSidebarVisible)
                 .frame(minWidth: 720, minHeight: 460)
                 .onAppear {
-                    appDelegate.onWillTerminate = { [workspace] in
+                    let activeServer: ControlServer?
+                    if let existing = controlServer {
+                        activeServer = existing
+                    } else {
+                        let server = ControlServer(workspace: workspace)
+                        do {
+                            try server.start()
+                            controlServer = server
+                            activeServer = server
+                        } catch {
+                            fputs("Vilicus: failed to start control server: \(error.localizedDescription)\n", stderr)
+                            activeServer = nil
+                        }
+                    }
+
+                    appDelegate.onWillTerminate = { [workspace, activeServer] in
+                        activeServer?.stop()
                         workspace.stopAllProcessesSynchronously()
                     }
                 }

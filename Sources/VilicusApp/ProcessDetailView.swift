@@ -42,6 +42,7 @@ struct ProcessDetailView: View {
 
     private func gridContent(active: [ProcessSelection], layout: TerminalGridLayout) -> some View {
         let isMultiPane = active.count > 1
+        let showProjectPrefix = !isMultiPane || !workspace.allActivePanesShareOneProject
 
         return VStack(spacing: 0) {
             ForEach(Array(layout.rows.enumerated()), id: \.offset) { rowOffset, paneIndices in
@@ -61,6 +62,7 @@ struct ProcessDetailView: View {
                             workspace: workspace,
                             selection: selection,
                             isMultiPane: isMultiPane,
+                            showProjectPrefix: showProjectPrefix,
                             isFocused: workspace.focusedProcess == selection,
                             isTopRow: rowOffset == 0,
                             needsTrafficLightInset: needsTrafficLightInset
@@ -98,11 +100,13 @@ private struct TerminalPaneView: View {
     var workspace: WorkspaceState
     let selection: ProcessSelection
     let isMultiPane: Bool
+    let showProjectPrefix: Bool
     let isFocused: Bool
     let isTopRow: Bool
     let needsTrafficLightInset: Bool
 
     @State private var copiedFeedback: String?
+    @State private var isKeyboardFocused = false
 
     var body: some View {
         if let details = workspace.details(for: selection) {
@@ -114,10 +118,10 @@ private struct TerminalPaneView: View {
             VStack(alignment: .leading, spacing: 0) {
                 paneHeader(project: project, entry: entry, session: session)
 
-                // Hairline divider (accented 2pt bottom highlight on focused pane when multiple panes are open).
+                // Accent line reflects actual keyboard focus when multiple panes are open.
                 if isMultiPane && isFocused {
                     Rectangle()
-                        .fill(Color.accentColor)
+                        .fill(isKeyboardFocused ? Color.accentColor : Color.accentColor.opacity(0.3))
                         .frame(height: 2)
                 } else {
                     Divider()
@@ -136,6 +140,9 @@ private struct TerminalPaneView: View {
                             if workspace.focusedProcess != selection {
                                 workspace.focusProcess(selection)
                             }
+                        },
+                        onKeyboardFocusChanged: { focused in
+                            isKeyboardFocused = focused
                         },
                         onRestartRequested: {
                             workspace.restartProcess(selection: selection)
@@ -169,12 +176,15 @@ private struct TerminalPaneView: View {
 
         return HStack(spacing: isMultiPane ? 6 : 10) {
             // Unified 12pt typography: bold process name, monospace command, green Running, normal rest.
+            // Omits repeated project prefix in multi-pane mode when all visible panes share one project.
             HStack(spacing: 4) {
-                Text(project.displayName)
-                    .foregroundStyle(isFocused || !isMultiPane ? .primary : .secondary)
-                    .lineLimit(1)
-                Text("/")
-                    .foregroundStyle(.secondary)
+                if showProjectPrefix {
+                    Text(project.displayName)
+                        .foregroundStyle(isFocused || !isMultiPane ? .primary : .secondary)
+                        .lineLimit(1)
+                    Text("/")
+                        .foregroundStyle(.secondary)
+                }
                 Text(entry.name)
                     .fontWeight(.semibold)
                     .foregroundStyle(isFocused || !isMultiPane ? .primary : .secondary)
@@ -206,11 +216,11 @@ private struct TerminalPaneView: View {
                     .lineLimit(1)
             }
 
-            // Icon-only actions in all states (single-pane and multi-pane), no hover box.
+            // Icon-only actions in all states (single-pane and multi-pane), no hover boxes.
             HStack(spacing: 4) {
                 if let excerpt = session?.lastErrorExcerpt, !excerpt.isEmpty {
                     PaneActionButton(
-                        systemImage: "exclamationmark.bubble",
+                        systemImage: "exclamationmark.triangle",
                         helpText: "Copy Last Error",
                         tint: .red,
                         action: { copyToPasteboard(excerpt, feedback: "Copied error") }
@@ -219,22 +229,24 @@ private struct TerminalPaneView: View {
 
                 if let logURL = session?.logFileURL {
                     PaneActionButton(
-                        systemImage: "doc.plaintext",
+                        systemImage: "doc.on.clipboard",
                         helpText: "Copy Log Path",
                         action: { copyToPasteboard(logURL.path, feedback: "Copied log path") }
                     )
                 }
 
-                if status.isRunning {
+                if status.isActiveOrStopping {
                     PaneActionButton(
                         systemImage: "stop.fill",
-                        helpText: "Stop \(entry.name)",
+                        helpText: status == .stopping ? "Stopping…" : "Stop \(entry.name)",
+                        isDisabled: status == .stopping,
                         action: { workspace.stopProcess(selection: selection) }
                     )
 
                     PaneActionButton(
                         systemImage: "arrow.clockwise",
                         helpText: "Restart \(entry.name)",
+                        isDisabled: status == .stopping,
                         action: { workspace.restartProcess(selection: selection) }
                     )
                 } else {
@@ -274,6 +286,9 @@ private struct TerminalPaneView: View {
                 Text("Running")
                     .foregroundStyle(.green)
             }
+        case .stopping:
+            Text("Stopping…")
+                .foregroundStyle(.secondary)
         case let .buildError(count):
             Text("ERR[\(count)]")
                 .foregroundStyle(.red)
@@ -323,17 +338,19 @@ private struct PaneActionButton: View {
     let systemImage: String
     let helpText: String
     var tint: Color = .primary
+    var isDisabled: Bool = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 10.5))
-                .foregroundStyle(tint)
+                .foregroundStyle(isDisabled ? AnyShapeStyle(.quaternary) : AnyShapeStyle(tint))
                 .frame(width: 20, height: 20)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
         .accessibilityLabel(helpText)
         .help(helpText)
     }

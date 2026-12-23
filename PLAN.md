@@ -114,7 +114,7 @@ Incremental, always-runnable implementation plan for Vilicus (native macOS Swift
 - [x] **Verify:** Unit + integration tests in `MultiPaneLayoutTests` verify grid shapes, narrow-window clamping/scrolling, Cmd+Click append, slot replacement, project open, non-destructive hide, and ephemeral restart behavior; `build/Vilicus.app` built & signed.
 
 ### Later (after Step 9)
-- [ ] Review all hover effects across the app and remove unnecessary hover boxes/highlights.
+- [x] Review all hover effects across the app and remove unnecessary hover boxes/highlights.
 - [ ] `MenuBarExtra` top bar health icon + quick jump menu to unhealthy processes.
 - [ ] `UNUserNotificationCenter` notifications for reliable failure transitions (debounced, suppressed when focused).
 - [ ] Configurable terminal color themes (light/dark presets, Boring Tomorrow default, WezTerm/Ghostty theme file import, follow system appearance).

@@ -210,11 +210,19 @@ public final class ProcessSession: Identifiable {
         start(shell: shell)
     }
 
+    /// Shows a subtle hint in a brand-new idle terminal that has never been started yet.
+    public func showNotRunningHint() {
+        guard status == .stopped, pty == nil else { return }
+        let hint = "\u{1B}[90m[Not running — press Enter to start]\u{1B}[0m\r\n"
+        terminal.feed(Data(hint.utf8))
+    }
+
     /// Gracefully stops the process group asynchronously (`SIGINT` -> `SIGTERM` -> `SIGKILL`).
     public func stop() {
         stoppedByUser = true
         terminal.setWritePtyHandler(nil)
         if let pty {
+            status = .stopping
             pty.stop()
         } else {
             status = .stopped

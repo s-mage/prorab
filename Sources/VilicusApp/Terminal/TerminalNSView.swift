@@ -26,6 +26,7 @@ final class TerminalNSView: NSView {
     private var session: ProcessSession?
     private var onRestartRequested: (() -> Void)?
     private var onDidFocus: (() -> Void)?
+    private var onKeyboardFocusChanged: ((Bool) -> Void)?
     private var wasFocusedPane = false
     private var cachedSnapshot: TerminalSnapshot?
     private var needsSnapshotRefresh = true
@@ -91,9 +92,11 @@ final class TerminalNSView: NSView {
         session: ProcessSession?,
         isFocusedPane: Bool = true,
         onDidFocus: (() -> Void)? = nil,
+        onKeyboardFocusChanged: ((Bool) -> Void)? = nil,
         onRestartRequested: (() -> Void)? = nil
     ) {
         self.onDidFocus = onDidFocus
+        self.onKeyboardFocusChanged = onKeyboardFocusChanged
         self.onRestartRequested = onRestartRequested
 
         let sessionChanged = (self.session !== session)
@@ -189,12 +192,14 @@ final class TerminalNSView: NSView {
         isFocused = true
         needsDisplay = true
         onDidFocus?()
+        onKeyboardFocusChanged?(true)
         return true
     }
 
     override func resignFirstResponder() -> Bool {
         isFocused = false
         needsDisplay = true
+        onKeyboardFocusChanged?(false)
         return true
     }
 
@@ -236,8 +241,8 @@ final class TerminalNSView: NSView {
         guard let session else { return }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
-        // Pressing Enter on an exited or stopped tab restarts the process immediately.
-        if !session.isRunning && flags.isEmpty && (event.keyCode == 0x24 || event.keyCode == 0x4C) {
+        // Pressing Enter on an exited or stopped tab starts/restarts the process immediately.
+        if !session.isRunning && session.status != .stopping && flags.isEmpty && (event.keyCode == 0x24 || event.keyCode == 0x4C) {
             if let onRestartRequested {
                 onRestartRequested()
             } else {

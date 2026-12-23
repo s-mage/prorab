@@ -114,10 +114,11 @@ import Testing
     #expect(state.status(for: selB) == .running)
     #expect(state.allProcessesRunning(in: project.id) == true)
 
-    // Step 6: stop single tab cleanly -> status becomes .stopped (not .exited(130))
+    // Step 6: stop single tab cleanly -> immediately enters .stopping, then finishes as .stopped (not .exited(130))
     state.stopProcess(selection: selA)
+    #expect(state.status(for: selA) == .stopping)
     let stopDeadline = Date().addingTimeInterval(3)
-    while Date() < stopDeadline && state.status(for: selA).isRunning {
+    while Date() < stopDeadline && state.status(for: selA) != .stopped {
         try await Task.sleep(for: .milliseconds(25))
     }
     #expect(state.status(for: selA) == .stopped)
@@ -158,4 +159,45 @@ import Testing
     }
     #expect(state.hasAnyRunningProcess == false)
     #expect(state.allProjectsRunning == false)
+}
+
+@MainActor
+@Test func launchAndAddParseProcfilesWithoutStartingProcesses() throws {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vilicus-preload-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let procfileURL = dir.appendingPathComponent("Procfile.dev")
+    try "web: bin/rails s\njs: bun run build --watch\ncss: bun run build:css --watch\n".write(
+        to: procfileURL,
+        atomically: true,
+        encoding: .utf8
+    )
+
+    let store = SavedProjectsStore(storageURL: dir.appendingPathComponent("projects.json"))
+    let first = WorkspaceState(store: store, spawnsProcesses: true, logsDirectory: nil)
+    let project = try #require(first.addProject(url: procfileURL))
+
+    // Immediately listed without spawning anything.
+    #expect(first.loadedProcesses[project.id]?.map(\.name) == ["web", "js", "css"])
+    #expect(first.sessions.isEmpty)
+    #expect(first.hasAnyRunningProcess == false)
+    #expect(first.activeProcesses.isEmpty)
+
+    // Simulated relaunch from saved store also lists processes without running them.
+    let relaunched = WorkspaceState(store: store, spawnsProcesses: true, logsDirectory: nil)
+    let reloadedProject = try #require(relaunched.projects.first)
+    #expect(relaunched.loadedProcesses[reloadedProject.id]?.map(\.name) == ["web", "js", "css"])
+    #expect(relaunched.sessions.isEmpty)
+    #expect(relaunched.hasAnyRunningProcess == false)
+    #expect(relaunched.activeProcesses.isEmpty)
+
+    // Opening a never-started tab creates an idle session (not running) ready for Enter-to-start.
+    let webSelection = ProcessSelection(projectID: reloadedProject.id, entryID: "web")
+    relaunched.activateProcess(webSelection)
+    let idleSession = try #require(relaunched.session(for: webSelection))
+    #expect(idleSession.status == .stopped)
+    #expect(relaunched.hasAnyRunningProcess == false)
+    #expect(relaunched.allActivePanesShareOneProject == true)
 }

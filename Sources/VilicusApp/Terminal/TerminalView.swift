@@ -8,6 +8,7 @@ struct TerminalView: NSViewRepresentable {
     let session: ProcessSession
     let isFocusedPane: Bool
     let onDidFocus: () -> Void
+    let onKeyboardFocusChanged: (Bool) -> Void
     let onRestartRequested: () -> Void
 
     func makeNSView(context: Context) -> TerminalNSView {
@@ -16,6 +17,7 @@ struct TerminalView: NSViewRepresentable {
             session: session,
             isFocusedPane: isFocusedPane,
             onDidFocus: onDidFocus,
+            onKeyboardFocusChanged: onKeyboardFocusChanged,
             onRestartRequested: onRestartRequested
         )
         return view
@@ -26,6 +28,7 @@ struct TerminalView: NSViewRepresentable {
             session: session,
             isFocusedPane: isFocusedPane,
             onDidFocus: onDidFocus,
+            onKeyboardFocusChanged: onKeyboardFocusChanged,
             onRestartRequested: onRestartRequested
         )
     }

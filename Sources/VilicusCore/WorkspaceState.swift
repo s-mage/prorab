@@ -82,6 +82,9 @@ public final class WorkspaceState {
         } else {
             self.projects = projects
         }
+
+        // Parse existing Procfiles on launch so all processes are listed right away without running them.
+        loadAllProjectDefinitions()
     }
 
     // MARK: - Project List
@@ -90,23 +93,49 @@ public final class WorkspaceState {
     @discardableResult
     public func addProject(url: URL) -> ProjectEntry? {
         let entry = appendIfUnique(url: url)
-        if entry != nil {
+        if let entry {
             lastRemovedProject = nil
+            loadProjectDefinition(id: entry.id)
             persist()
         }
         return entry
     }
 
     public func addProjects(urls: [URL]) {
-        var didChange = false
+        var addedIDs: [UUID] = []
         for url in urls {
-            if appendIfUnique(url: url) != nil {
-                didChange = true
+            if let entry = appendIfUnique(url: url) {
+                addedIDs.append(entry.id)
             }
         }
-        if didChange {
+        if !addedIDs.isEmpty {
             lastRemovedProject = nil
+            for id in addedIDs {
+                loadProjectDefinition(id: id)
+            }
             persist()
+        }
+    }
+
+    /// Reads and parses a project's Procfile so its process tabs appear in the sidebar without
+    /// launching any commands or altering active panes.
+    public func loadProjectDefinition(id: UUID) {
+        guard let project = projects.first(where: { $0.id == id }) else { return }
+        guard project.fileExists else { return }
+
+        do {
+            let result = try ProcfileParser.parse(contentsOf: project.procfileURL)
+            loadedProcesses[id] = result.entries
+            parseIssues[id] = result.issues
+            loadErrors[id] = nil
+        } catch {
+            loadErrors[id] = "Failed to read \(project.fileName): \(error.localizedDescription)"
+        }
+    }
+
+    public func loadAllProjectDefinitions() {
+        for project in projects {
+            loadProjectDefinition(id: project.id)
         }
     }
 
@@ -278,6 +307,8 @@ public final class WorkspaceState {
     ///   the focused slot (or opens as the sole pane when none are active).
     /// - `additive == true` (`Cmd+Click`): appends the pane alongside existing active panes and focuses it.
     public func activateProcess(_ selection: ProcessSelection, additive: Bool = false) {
+        ensureIdleSessionIfNeeded(for: selection)
+
         if activeProcesses.contains(selection) {
             focusedProcess = selection
             return
@@ -312,6 +343,9 @@ public final class WorkspaceState {
     public func activateProject(id: UUID, additive: Bool = false) {
         guard let entries = loadedProcesses[id], !entries.isEmpty else { return }
         let projectSelections = entries.map { ProcessSelection(projectID: id, entryID: $0.id) }
+        for sel in projectSelections {
+            ensureIdleSessionIfNeeded(for: sel)
+        }
 
         if additive {
             for sel in projectSelections where !activeProcesses.contains(sel) {
@@ -376,6 +410,12 @@ public final class WorkspaceState {
         activeProcesses.contains { $0.projectID == projectID }
     }
 
+    /// True when all currently open panes belong to the same project (so headers don't need to repeat the project name).
+    public var allActivePanesShareOneProject: Bool {
+        guard let firstProject = activeProcesses.first?.projectID else { return true }
+        return activeProcesses.allSatisfy { $0.projectID == firstProject }
+    }
+
     public func details(for selection: ProcessSelection) -> (project: ProjectEntry, entry: ProcfileEntry)? {
         guard let project = projects.first(where: { $0.id == selection.projectID }),
               let entry = loadedProcesses[project.id]?.first(where: { $0.id == selection.entryID })
@@ -434,6 +474,26 @@ public final class WorkspaceState {
     }
 
     // MARK: - Private Helpers
+
+    /// Ensures an idle `ProcessSession` exists when opening a never-started tab as an active pane
+    /// so `TerminalNSView` mounts immediately and pressing `Enter` starts the process uniformly.
+    private func ensureIdleSessionIfNeeded(for selection: ProcessSelection) {
+        guard spawnsProcesses, sessions[selection] == nil else { return }
+        guard let (project, entry) = details(for: selection) else { return }
+        do {
+            let session = try ProcessSession(
+                id: selection,
+                projectName: project.displayName,
+                entry: entry,
+                workingDirectory: project.workingDirectory,
+                logsDirectory: logsDirectory
+            )
+            session.showNotRunningHint()
+            sessions[selection] = session
+        } catch {
+            loadErrors[project.id] = "Failed to initialize terminal for \(entry.name): \(error.localizedDescription)"
+        }
+    }
 
     private func createAndStartSession(project: ProjectEntry, entry: ProcfileEntry) {
         let selection = ProcessSelection(projectID: project.id, entryID: entry.id)

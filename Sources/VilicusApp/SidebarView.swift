@@ -169,6 +169,10 @@ private struct ProjectSectionView: View {
         workspace.hasRunningProcess(in: project.id)
     }
 
+    private var allRunning: Bool {
+        workspace.allProcessesRunning(in: project.id)
+    }
+
     private var hasActivePane: Bool {
         workspace.hasActivePane(in: project.id)
     }
@@ -325,27 +329,32 @@ private struct ProjectSectionView: View {
         .padding(.trailing, 4)
         .frame(height: 24)
         .contextMenu {
-            if !entries.isEmpty {
-                Button(hasActivePane ? "Hide Project Panes" : "Open All Panes") {
-                    workspace.toggleProjectPanes(id: project.id, additive: false)
-                }
-                Button("Append All Panes") {
-                    workspace.activateProject(id: project.id, additive: true)
-                }
-                Divider()
+            // Fixed item order across all states; unavailable commands stay dimmed rather than disappearing.
+            Button("Open All Panes") {
+                workspace.activateProject(id: project.id, additive: false)
             }
-            if hasRunning {
-                Button("Stop Project") {
-                    workspace.stopProject(id: project.id)
-                }
-                Button("Reload & Restart Project") {
-                    workspace.restartProject(id: project.id)
-                }
-            } else {
-                Button("Run Project") {
-                    workspace.runProject(id: project.id)
-                }
+            .disabled(entries.isEmpty)
+            Button("Append All Panes") {
+                workspace.activateProject(id: project.id, additive: true)
             }
+            .disabled(entries.isEmpty)
+            Button("Hide Project Panes") {
+                workspace.deactivateProject(id: project.id)
+            }
+            .disabled(!hasActivePane)
+            Divider()
+            Button("Run Project") {
+                workspace.runProject(id: project.id)
+            }
+            .disabled(allRunning)
+            Button("Stop Project") {
+                workspace.stopProject(id: project.id)
+            }
+            .disabled(!hasRunning)
+            Button("Reload & Restart Project") {
+                workspace.restartProject(id: project.id)
+            }
+            .disabled(entries.isEmpty && !hasRunning)
             Divider()
             Button("Reveal in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([project.procfileURL])
@@ -367,8 +376,6 @@ private struct ProcessTabRow: View {
     let onDeactivate: () -> Void
     let onStop: () -> Void
     let onRestart: () -> Void
-
-    @State private var isHovering = false
 
     private var status: ProcessStatus {
         session?.status ?? .stopped
@@ -405,13 +412,14 @@ private struct ProcessTabRow: View {
 
             // Same 20pt button width and 2pt spacing as project headers for razor-sharp right alignment.
             HStack(spacing: 2) {
-                if status.isRunning {
+                if status.isActiveOrStopping {
                     SidebarActionIconButton(
                         systemImage: "stop.fill",
                         accessibilityLabel: "Stop \(entry.name)",
-                        helpText: "Stop",
+                        helpText: status == .stopping ? "Stopping…" : "Stop",
                         isSelectedRow: isFocused,
                         isPrimaryTone: false,
+                        isDisabled: status == .stopping,
                         action: onStop
                     )
 
@@ -421,6 +429,7 @@ private struct ProcessTabRow: View {
                         helpText: "Restart",
                         isSelectedRow: isFocused,
                         isPrimaryTone: false,
+                        isDisabled: status == .stopping,
                         action: onRestart
                     )
                 } else {
@@ -430,6 +439,7 @@ private struct ProcessTabRow: View {
                         helpText: "Start",
                         isSelectedRow: isFocused,
                         isPrimaryTone: false,
+                        isDisabled: false,
                         action: onRestart
                     )
                 }
@@ -443,45 +453,44 @@ private struct ProcessTabRow: View {
                 .fill(backgroundColor)
         )
         .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovering = hovering
-        }
         .contextMenu {
-            if isActive {
-                Button("Hide Pane") {
-                    onDeactivate()
-                }
-            } else {
-                Button("Open in Split") {
-                    onSelect(true)
-                }
+            // Fixed item order across all states; unavailable commands stay dimmed rather than disappearing.
+            Button("Open in Split") {
+                onSelect(true)
             }
+            .disabled(isActive)
+            Button("Hide Pane") {
+                onDeactivate()
+            }
+            .disabled(!isActive)
             Divider()
-            if status.isRunning {
-                Button("Stop") {
-                    onStop()
-                }
-                Button("Restart") {
-                    onRestart()
-                }
-            } else {
-                Button("Start") {
-                    onRestart()
-                }
+            Button("Start") {
+                onRestart()
             }
-            if let excerpt = session?.lastErrorExcerpt, !excerpt.isEmpty {
-                Divider()
-                Button("Copy Last Error") {
+            .disabled(status.isActiveOrStopping)
+            Button("Stop") {
+                onStop()
+            }
+            .disabled(!status.isRunning)
+            Button("Restart") {
+                onRestart()
+            }
+            .disabled(status == .stopping)
+            Divider()
+            Button("Copy Last Error") {
+                if let excerpt = session?.lastErrorExcerpt, !excerpt.isEmpty {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(excerpt, forType: .string)
                 }
             }
-            if let logURL = session?.logFileURL {
-                Button("Copy Log Path") {
+            .disabled((session?.lastErrorExcerpt ?? "").isEmpty)
+            Button("Copy Log Path") {
+                if let logURL = session?.logFileURL {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(logURL.path, forType: .string)
                 }
             }
+            .disabled(session?.logFileURL == nil)
         }
     }
 
@@ -492,6 +501,10 @@ private struct ProcessTabRow: View {
             Image(systemName: "circle.fill")
                 .font(.system(size: 6))
                 .foregroundStyle(isFocused ? Color.white : (hasWarning ? Color.orange : Color.green))
+        case .stopping:
+            Image(systemName: "circle.dotted")
+                .font(.system(size: 8))
+                .foregroundStyle(isFocused ? Color.white.opacity(0.8) : Color.secondary)
         case .buildError:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 9))
@@ -502,9 +515,9 @@ private struct ProcessTabRow: View {
                     .font(.system(size: 9))
                     .foregroundStyle(isFocused ? Color.white : Color.red)
             } else {
-                Image(systemName: "circle")
-                    .font(.system(size: 6, weight: .semibold))
-                    .foregroundStyle(isFocused ? Color.white.opacity(0.8) : Color.secondary)
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 8))
+                    .foregroundStyle(isFocused ? Color.white.opacity(0.85) : Color.secondary)
             }
         case .stopped:
             Image(systemName: "circle")
@@ -528,7 +541,7 @@ private struct ProcessTabRow: View {
                 .foregroundStyle(isFocused ? Color.white : (code == 0 ? Color.secondary : Color.red))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-        case .running, .stopped:
+        case .running, .stopping, .stopped:
             EmptyView()
         }
     }
@@ -538,10 +551,7 @@ private struct ProcessTabRow: View {
             return Color.accentColor
         }
         if isActive {
-            return Color.accentColor.opacity(isHovering ? 0.22 : 0.14)
-        }
-        if isHovering {
-            return Color.primary.opacity(0.06)
+            return Color.accentColor.opacity(0.14)
         }
         return Color.clear
     }
@@ -553,9 +563,8 @@ private struct SidebarActionIconButton: View {
     let helpText: String
     let isSelectedRow: Bool
     let isPrimaryTone: Bool
+    var isDisabled: Bool = false
     let action: () -> Void
-
-    @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
@@ -563,32 +572,23 @@ private struct SidebarActionIconButton: View {
                 .font(.system(size: isPrimaryTone ? 10 : 9, weight: .medium))
                 .foregroundStyle(iconColor)
                 .frame(width: 20, height: 18)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(hoverFill)
-                )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovering = hovering
-        }
+        .disabled(isDisabled)
         .accessibilityLabel(accessibilityLabel)
         .help(helpText)
     }
 
     private var iconColor: AnyShapeStyle {
         if isSelectedRow {
-            return AnyShapeStyle(Color.white)
+            return isDisabled
+                ? AnyShapeStyle(Color.white.opacity(0.4))
+                : AnyShapeStyle(Color.white)
         }
-        if isPrimaryTone || isHovering {
-            return AnyShapeStyle(.primary)
+        if isDisabled {
+            return AnyShapeStyle(.quaternary)
         }
-        return AnyShapeStyle(.secondary)
-    }
-
-    private var hoverFill: Color {
-        guard isHovering else { return .clear }
-        return isSelectedRow ? Color.white.opacity(0.2) : Color.primary.opacity(0.08)
+        return isPrimaryTone ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)
     }
 }

@@ -12,6 +12,34 @@ https://github.com/user-attachments/assets/94d1185f-7ab1-4dbc-908d-3e11bf7c5199
 
 
 
+## Install (macOS 14+, Apple Silicon & Intel)
+
+### Option 1: GitHub Releases (`.dmg` / `.zip`)
+
+1. Download `Prorab-v0.1.0-macos-universal.dmg` (or `.zip`) from **Releases** and drag `Prorab.app` into `/Applications`.
+2. Releases are currently **ad-hoc signed** (not notarized with an Apple Developer ID). On first launch, clear the macOS quarantine attribute:
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Prorab.app
+   ```
+3. Optional — link the bundled `prorab` CLI onto your `PATH` and install the portable coding-agent skill (see [docs/agent-integration.md](docs/agent-integration.md)):
+   ```sh
+   mkdir -p ~/.local/bin
+   ln -sf /Applications/Prorab.app/Contents/MacOS/prorab ~/.local/bin/prorab
+   prorab skill --install
+   ```
+
+### Option 2: Build & Install Locally from Source
+
+Requires Xcode / Swift 6+ on macOS 14+:
+
+```sh
+./scripts/install.sh
+```
+
+This fetches `libghostty-vt` (SHA-256 verified), builds a release `Prorab.app`, copies it to `/Applications/Prorab.app`, symlinks `prorab` into `~/.local/bin/prorab`, and installs `~/.agents/skills/prorab/SKILL.md`.
+
+---
+
 Foreman Procfile format is a convenion in Ruby on Rails world. It's a list of commands to run for the project. Ruby is also an interpreted language, which means you should be able to put a breakpoint into it and the terminal would need to be interactive for you to resume the execution.
 
 I used to run wonderful https://github.com/ursm/zellij-foreman but it still requires a bunch of extra steps I could bake into the app to not do them manually.

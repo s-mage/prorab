@@ -7,7 +7,7 @@ Incremental, always-runnable implementation plan for Prorab (native macOS SwiftU
 ## Current Status
 
 - **Last updated:** 2026-12-23
-- **Next step:** **Step 13 — Packaging, Installation & v0.1.0 Release** *(renamed to `Prorab`; waiting on custom icon & design touches)*.
+- **Next step:** Ready to commit & tag **`v0.1.0`** (Step 13 packaging, universal builds, local installer, GitHub Release workflow, and install docs are in place).
 - **Manual checkpoints requested by user:** after **Step 4** *(passed)* and after **Step 8** *(passed)*
 
 ## Environment & Versions (checked 2026-12-22)
@@ -153,13 +153,14 @@ Incremental, always-runnable implementation plan for Prorab (native macOS SwiftU
 - [x] Add `prorab skill [--install [dir]]` helper (verified byte-for-byte against `skills/prorab/SKILL.md`, also bundled in `Prorab.app/Contents/Resources/SKILL.md`) + concise `AGENTS.md` / Claude Code `Stop`-hook recipe (`prorab check` at turn end) in `docs/agent-integration.md`.
 - [x] **Verify:** Automated dry-run test exercises the skill workflow against `examples/osc7501-demo/Procfile` (`start ./Procfile`, `logs error --errors`, `check` exit code `1` -> `stop` -> `check` exit code `0`); **44/44 tests passing** and `build/Prorab.app` rebuilt & signed.
 
-### Step 13 — Packaging, Installation & v0.1.0 Release *(waiting on icon + visual design)*
+### Step 13 — Packaging, Installation & v0.1.0 Release
 - [x] Rename codebase, bundle, CLI, paths/identifiers, skill, and docs to **Prorab** (`Prorab.app`, `prorab`).
-- [ ] Apply visual design touches & bundle custom `.icns` app icon.
-- [ ] Support universal (`arm64` + `x86_64`) release builds in `scripts/build-app.sh` (ad-hoc signed).
-- [ ] Add one-command local installer (`scripts/install.sh`) installing `/Applications/Prorab.app`, CLI symlink on `PATH`, and portable agent `SKILL.md`.
-- [ ] Add release packaging (`scripts/release.sh` producing `.dmg` with `/Applications` drag-and-drop link, `.zip`, and `SHA256SUMS`) + GitHub Actions release workflow (`.github/workflows/release.yml` on `v*` tags).
-- [ ] Update `README.md` with clear install instructions (including macOS Gatekeeper `xattr -dr com.apple.quarantine` note for ad-hoc signed releases) and tag `v0.1.0`.
+- [x] Add custom Constructivist logo (`assets/logo.svg`, `assets/icon.svg`), generate `assets/AppIcon.icns`, and add clean single-pane empty state.
+- [x] Support universal (`arm64` + `x86_64`) release builds in `scripts/build-app.sh` (ad-hoc signed, `VERSION` override).
+- [x] Add one-command local installer (`scripts/install.sh`) installing `/Applications/Prorab.app`, CLI symlink on `PATH`, and portable agent `SKILL.md`.
+- [x] Add release packaging (`scripts/release.sh` producing `.dmg` with `/Applications` drag-and-drop link, `.zip`, and `SHA256SUMS`) + GitHub Actions release workflow (`.github/workflows/release.yml` on `v*` tags).
+- [x] Update `README.md` with clear install instructions (including macOS Gatekeeper `xattr -dr com.apple.quarantine` note for ad-hoc signed releases) and bump version to `0.1.0`.
+- [ ] Run local release verification (`./scripts/release.sh v0.1.0`), commit, and push tag `v0.1.0`.
 
 ### Later (after Step 13)
 - [ ] **Find in terminal scrollback (`Cmd+F`)** — inline non-modal find bar inside the focused pane (next/previous match, highlight matches in CoreText renderer; critical for debugging long Rails/TypeScript output).

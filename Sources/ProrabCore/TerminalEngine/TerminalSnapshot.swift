@@ -129,6 +129,7 @@ public struct TerminalSearchStatus: Equatable, Sendable {
 public struct TerminalSnapshot: Equatable, Sendable {
     public let cols: Int
     public let rows: Int
+    public let isDark: Bool
     public let defaultBackground: TerminalRGB
     public let defaultForeground: TerminalRGB
     public let cursorForeground: TerminalRGB
@@ -144,6 +145,7 @@ public struct TerminalSnapshot: Equatable, Sendable {
     public init(
         cols: Int,
         rows: Int,
+        isDark: Bool = false,
         defaultBackground: TerminalRGB,
         defaultForeground: TerminalRGB,
         cursorForeground: TerminalRGB = TerminalTheme.boringTomorrow.cursorForeground,
@@ -158,6 +160,7 @@ public struct TerminalSnapshot: Equatable, Sendable {
     ) {
         self.cols = cols
         self.rows = rows
+        self.isDark = isDark
         self.defaultBackground = defaultBackground
         self.defaultForeground = defaultForeground
         self.cursorForeground = cursorForeground

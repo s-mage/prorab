@@ -22,12 +22,13 @@ enum ProrabGlyph: Sendable {
     case chevronUp
     case chevronDown
 
-    // Status icons (sharp geometric industrial indicators)
+    // Status icons (sharp geometric industrial & Constructivist glove indicators)
     case statusRunning
     case statusStopped
     case statusStopping
     case statusDone
     case statusAttention
+    case statusWarning
     case statusError
     case statusFailed
 }
@@ -81,8 +82,7 @@ struct ProrabIcon: View {
                 context.stroke(p, with: .foreground, style: stroke)
 
             case .reload:
-                // 280° clockwise arc ending cleanly at 315° (tangent = +45° down-right) into a
-                // pixel-sharp axis-aligned 90° `┘` arrowhead with `.butt` caps (no square-cap blobbing).
+                // 280° clockwise arc with Figma-tuned directional arrowhead (`assets/icons/reload.svg`).
                 let radius = 5.0 * s
                 let center = pt(8.0, 8.0)
                 var arc = Path()
@@ -96,9 +96,9 @@ struct ProrabIcon: View {
                 context.stroke(arc, with: .foreground, style: stroke)
 
                 var head = Path()
-                head.move(to: pt(11.8, 1.6))
-                head.addLine(to: pt(11.8, 4.8))
-                head.addLine(to: pt(8.6, 4.8))
+                head.move(to: pt(12.0, 1.5))
+                head.addLine(to: pt(12.2758, 5.28912))
+                head.addLine(to: pt(8.98891, 5.80971))
                 context.stroke(head, with: .foreground, style: stroke)
 
             case .copyLog:
@@ -176,11 +176,30 @@ struct ProrabIcon: View {
             // MARK: - Status Icons
 
             case .statusRunning:
-                // Crisp industrial square lamp sized to match 12 pt monospace x-height (`~7 pt` at 11 pt slot).
-                context.fill(Path(rect(3.0, 3.0, 10.0, 10.0)), with: .foreground)
+                // Construction-worker glove thumbs-up (`assets/icons/status-thumb-up.svg`).
+                context.fill(Path(rect(1.2, 6.8, 2.6, 7.4)), with: .foreground)
+                var hand = Path()
+                hand.move(to: pt(4.7, 6.8))
+                hand.addLine(to: pt(7.2, 3.8))
+                hand.addLine(to: pt(7.2, 1.6))
+                hand.addLine(to: pt(9.8, 1.6))
+                hand.addLine(to: pt(9.8, 5.6))
+                hand.addLine(to: pt(14.8, 5.6))
+                hand.addLine(to: pt(14.8, 8.0))
+                hand.addLine(to: pt(10.6, 8.0))
+                hand.addLine(to: pt(10.6, 8.7))
+                hand.addLine(to: pt(14.4, 8.7))
+                hand.addLine(to: pt(14.4, 11.1))
+                hand.addLine(to: pt(10.6, 11.1))
+                hand.addLine(to: pt(10.6, 11.8))
+                hand.addLine(to: pt(13.8, 11.8))
+                hand.addLine(to: pt(13.8, 14.2))
+                hand.addLine(to: pt(4.7, 14.2))
+                hand.closeSubpath()
+                context.fill(hand, with: .foreground)
 
             case .statusStopped:
-                // Crisp hollow square matching `.statusRunning` footprint.
+                // Crisp hollow square sized to match 12 pt monospace x-height.
                 context.stroke(Path(rect(3.0, 3.0, 10.0, 10.0)), with: .foreground, style: stroke)
 
             case .statusStopping:
@@ -197,7 +216,7 @@ struct ProrabIcon: View {
                 context.stroke(check, with: .foreground, style: squareStroke)
 
             case .statusAttention:
-                // Geometric sharp-edged raised palm (Constructivist halt hand, zero rounded blobs).
+                // Geometric sharp-edged raised palm (Constructivist halt glove, `assets/icons/status-attention.svg`).
                 // 4 vertical finger bars + right-angled thumb + solid rectangular palm.
                 context.fill(Path(rect(4.0, 3.0, 1.8, 5.4)), with: .foreground)  // index
                 context.fill(Path(rect(6.5, 1.8, 1.8, 6.6)), with: .foreground)  // middle
@@ -209,7 +228,7 @@ struct ProrabIcon: View {
                 // Solid rectangular palm base
                 context.fill(Path(rect(4.0, 8.0, 9.2, 6.2)), with: .foreground)
 
-            case .statusError:
+            case .statusWarning:
                 // Solid sharp-cornered warning triangle with punched-out `!` (even-odd fill).
                 var p = Path()
                 p.move(to: pt(8.0, 1.8))
@@ -220,6 +239,29 @@ struct ProrabIcon: View {
                 p.addRect(rect(7.1, 5.8, 1.8, 4.2))
                 p.addRect(rect(7.1, 10.9, 1.8, 1.7))
                 context.fill(p, with: .foreground, style: FillStyle(eoFill: true))
+
+            case .statusError:
+                // Construction-worker glove clenched fist (`assets/icons/status-fist.svg`).
+                context.fill(Path(rect(2.0, 3.0, 2.4, 3.6)), with: .foreground)  // index
+                context.fill(Path(rect(5.1, 2.4, 2.4, 4.2)), with: .foreground)  // middle
+                context.fill(Path(rect(8.2, 2.8, 2.4, 3.8)), with: .foreground)  // ring
+                context.fill(Path(rect(11.3, 3.6, 2.3, 3.0)), with: .foreground) // pinky
+
+                var palm = Path()
+                palm.move(to: pt(2.0, 7.4))
+                palm.addLine(to: pt(10.2, 7.4))
+                palm.addLine(to: pt(10.2, 9.7))
+                palm.addLine(to: pt(5.4, 9.7))
+                palm.addLine(to: pt(5.4, 10.5))
+                palm.addLine(to: pt(11.0, 10.5))
+                palm.addLine(to: pt(11.0, 7.4))
+                palm.addLine(to: pt(13.6, 7.4))
+                palm.addLine(to: pt(13.6, 12.2))
+                palm.addLine(to: pt(11.8, 14.2))
+                palm.addLine(to: pt(3.8, 14.2))
+                palm.addLine(to: pt(2.0, 12.2))
+                palm.closeSubpath()
+                context.fill(palm, with: .foreground)
 
             case .statusFailed:
                 // Solid sharp square with punched-out diagonal `×` (non-zero exit).

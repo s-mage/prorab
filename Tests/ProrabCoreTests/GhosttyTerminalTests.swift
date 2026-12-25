@@ -147,4 +147,106 @@ struct GhosttyTerminalTests {
         let pasted = String(decoding: engine.encodePaste("ok"), as: UTF8.self)
         #expect(pasted == "\u{1B}[200~ok\u{1B}[201~")
     }
+
+    @Test("Applies default dark theme, switches live, and answers CSI 996 / mode 2031 color-scheme reports")
+    func switchesDarkAndLightThemesLive() throws {
+        let dark = TerminalTheme.defaultDark
+        #expect(dark.isDark == true)
+        #expect(dark.palette.count == 256)
+        #expect(dark.background == TerminalRGB(hex: 0x1C1E26))
+        #expect(dark.foreground == TerminalRGB(hex: 0xE6E8EE))
+        #expect(dark.cursorBackground == TerminalRGB(hex: 0xE6E8EE))
+        #expect(dark.cursorForeground == TerminalRGB(hex: 0x1C1E26))
+
+        let engine = try GhosttyTerminalEngine(cols: 20, rows: 4, theme: .boringTomorrow)
+        let replyLock = NSLock()
+        nonisolated(unsafe) var replies: [String] = []
+        nonisolated(unsafe) var updateCount = 0
+
+        engine.setWritePtyHandler { data in
+            replyLock.lock()
+            replies.append(String(decoding: data, as: UTF8.self))
+            replyLock.unlock()
+        }
+        engine.setUpdateHandler {
+            replyLock.lock()
+            updateCount += 1
+            replyLock.unlock()
+        }
+
+        // Write ANSI red text and query color scheme in light mode (`CSI ? 996 n` -> `ESC [ ? 997 ; 2 n`).
+        engine.feed(Data("\u{1B}[31mR\u{1B}[0m\u{1B}[?996n".utf8))
+        let lightSnap = engine.snapshot()
+        #expect(lightSnap.isDark == false)
+        #expect(lightSnap.defaultBackground == TerminalRGB(hex: 0xffffff))
+        #expect(lightSnap.grid[0][0].style.foreground == TerminalRGB(hex: 0xc82829))
+
+        replyLock.lock()
+        #expect(replies.last == "\u{1B}[?997;2n")
+        let updatesBeforeSwitch = updateCount
+        replyLock.unlock()
+
+        // Enable mode 2031 (color-scheme change reports) and switch live to dark mode.
+        engine.feed(Data("\u{1B}[?2031h".utf8))
+        engine.setTheme(.defaultDark)
+
+        let darkSnap = engine.snapshot()
+        #expect(darkSnap.isDark == true)
+        #expect(darkSnap.defaultBackground == TerminalRGB(hex: 0x1C1E26))
+        #expect(darkSnap.defaultForeground == TerminalRGB(hex: 0xE6E8EE))
+        #expect(darkSnap.cursor.color == TerminalRGB(hex: 0xE6E8EE))
+        #expect(darkSnap.cursorForeground == TerminalRGB(hex: 0x1C1E26))
+        #expect(darkSnap.grid[0][0].style.foreground == dark.palette[1])
+
+        replyLock.lock()
+        #expect(replies.last == "\u{1B}[?997;1n")
+        #expect(updateCount > updatesBeforeSwitch)
+        replyLock.unlock()
+
+        // Query in dark mode and switch back to light mode.
+        engine.feed(Data("\u{1B}[?996n".utf8))
+        engine.setTheme(.boringTomorrow)
+
+        let restoredLightSnap = engine.snapshot()
+        #expect(restoredLightSnap.isDark == false)
+        #expect(restoredLightSnap.defaultBackground == TerminalRGB(hex: 0xffffff))
+        #expect(restoredLightSnap.grid[0][0].style.foreground == TerminalRGB(hex: 0xc82829))
+
+        replyLock.lock()
+        #expect(replies.suffix(2) == ["\u{1B}[?997;1n", "\u{1B}[?997;2n"])
+        replyLock.unlock()
+    }
+
+    @Test("WorkspaceState propagates dark/light color scheme to existing and future sessions")
+    @MainActor
+    func workspacePropagatesColorScheme() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prorab-dark-mode-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let procfile = dir.appendingPathComponent("Procfile")
+        try "web: sleep 1\nworker: sleep 1\n".write(to: procfile, atomically: true, encoding: .utf8)
+
+        let workspace = WorkspaceState(spawnsProcesses: true, logsDirectory: nil, colorScheme: .light)
+        let project = try #require(workspace.addProject(url: procfile))
+        let webSel = ProcessSelection(projectID: project.id, entryID: "web")
+        let workerSel = ProcessSelection(projectID: project.id, entryID: "worker")
+
+        // Activate web while in light mode -> starts with Boring Tomorrow light.
+        workspace.activateProcess(webSel)
+        let webSession = try #require(workspace.session(for: webSel))
+        #expect(webSession.terminal.snapshot().isDark == false)
+        #expect(webSession.terminal.snapshot().defaultBackground == TerminalRGB(hex: 0xffffff))
+
+        // Switch workspace to dark mode -> existing web session updates live, and newly activated worker starts dark.
+        workspace.setColorScheme(.dark)
+        #expect(webSession.terminal.snapshot().isDark == true)
+        #expect(webSession.terminal.snapshot().defaultBackground == TerminalRGB(hex: 0x1C1E26))
+
+        workspace.activateProcess(workerSel, additive: true)
+        let workerSession = try #require(workspace.session(for: workerSel))
+        #expect(workerSession.terminal.snapshot().isDark == true)
+        #expect(workerSession.terminal.snapshot().defaultBackground == TerminalRGB(hex: 0x1C1E26))
+    }
 }

@@ -355,7 +355,7 @@ private struct TerminalPaneView: View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(issues) { issue in
                 HStack(spacing: 6) {
-                    ProrabIcon(glyph: .statusError, size: 10)
+                    ProrabIcon(glyph: .statusWarning, size: 10)
                         .foregroundStyle(.orange)
                     Text("Procfile line \(issue.lineNumber): \(issue.message)")
                         .font(.system(size: 11))
@@ -387,6 +387,7 @@ private struct TerminalFindBar: View {
     var session: ProcessSession
     let onClose: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isFieldFocused: Bool
 
     private var queryBinding: Binding<String> {
@@ -432,7 +433,11 @@ private struct TerminalFindBar: View {
                 Text(matchCounterText)
                     .font(.system(size: 11))
                     .monospacedDigit()
-                    .foregroundStyle(session.searchTotalMatches == 0 ? ProrabPalette.vermilion : Color.secondary)
+                    .foregroundStyle(
+                        session.searchTotalMatches == 0
+                            ? ProrabPalette.vermilionText(for: colorScheme)
+                            : Color.secondary
+                    )
                     .fixedSize(horizontal: true, vertical: false)
             }
 
@@ -460,7 +465,7 @@ private struct TerminalFindBar: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 28)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(ProrabPalette.surfaceBackground(for: colorScheme))
         .onAppear {
             isFieldFocused = true
         }

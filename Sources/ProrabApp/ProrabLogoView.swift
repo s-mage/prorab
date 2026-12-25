@@ -1,11 +1,23 @@
 import SwiftUI
 
-/// Brand colors derived from `assets/logo.svg`.
+/// Brand colors derived from `assets/logo.svg` plus adaptive light/dark chrome surfaces.
 enum ProrabPalette {
     /// Warm Constructivist parchment wedge (`#F6EBCD`).
     static let wedgeCream = Color(red: 246.0 / 255.0, green: 235.0 / 255.0, blue: 205.0 / 255.0)
     /// Terracotta / vermilion wordmark (`#D24B2D`).
     static let vermilion = Color(red: 210.0 / 255.0, green: 75.0 / 255.0, blue: 45.0 / 255.0)
+    /// Brighter vermilion (`#EE6B4D`) for legible small text/links on dark surfaces.
+    static let vermilionDark = Color(red: 238.0 / 255.0, green: 107.0 / 255.0, blue: 77.0 / 255.0)
+    /// Dark window/chrome surface matching `TerminalTheme.defaultDark.background` (`#1C1E26`).
+    static let darkSurface = Color(red: 0x1C / 255.0, green: 0x1E / 255.0, blue: 0x26 / 255.0)
+
+    static func surfaceBackground(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? darkSurface : Color(nsColor: .textBackgroundColor)
+    }
+
+    static func vermilionText(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? vermilionDark : vermilion
+    }
 }
 
 /// Crisp native vector rendering of the Prorab logos (`assets/logo.svg` and `assets/logo-header.svg`).

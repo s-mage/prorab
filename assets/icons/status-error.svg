@@ -1,0 +1,8 @@
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Construction glove clenched fist -->
+  <rect x="2" y="3" width="2.4" height="3.6" fill="#FF3B30"/>
+  <rect x="5.1" y="2.4" width="2.4" height="4.2" fill="#FF3B30"/>
+  <rect x="8.2" y="2.8" width="2.4" height="3.8" fill="#FF3B30"/>
+  <rect x="11.3" y="3.6" width="2.3" height="3" fill="#FF3B30"/>
+  <path d="M2 7.4H10.2V9.7H5.4V10.5H11V7.4H13.6V12.2L11.8 14.2H3.8L2 12.2V7.4Z" fill="#FF3B30"/>
+</svg>

@@ -103,7 +103,7 @@ struct SidebarView: View {
 
     private func storageErrorBanner(_ message: String) -> some View {
         HStack(spacing: 6) {
-            ProrabIcon(glyph: .statusError, size: 11)
+            ProrabIcon(glyph: .statusWarning, size: 11)
                 .foregroundStyle(.orange)
             Text(message)
                 .font(.system(size: 11))
@@ -229,7 +229,7 @@ private struct ProjectSectionView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(issues) { issue in
                         HStack(alignment: .top, spacing: 5) {
-                            ProrabIcon(glyph: .statusError, size: 10)
+                            ProrabIcon(glyph: .statusWarning, size: 10)
                                 .foregroundStyle(.orange)
                                 .padding(.top, 1)
                             Text("Line \(issue.lineNumber): \(issue.message)")
@@ -268,7 +268,7 @@ private struct ProjectSectionView: View {
             } label: {
                 HStack(spacing: 4) {
                     if !project.fileExists {
-                        ProrabIcon(glyph: .statusError, size: 10)
+                        ProrabIcon(glyph: .statusWarning, size: 10)
                             .foregroundStyle(.orange)
                     }
 
@@ -381,6 +381,8 @@ private struct ProcessTabRow: View {
     let onStop: () -> Void
     let onRestart: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     private var status: ProcessStatus {
         session?.status ?? .stopped
     }
@@ -401,7 +403,7 @@ private struct ProcessTabRow: View {
             } label: {
                 HStack(spacing: 5) {
                     statusGlyph
-                        .frame(width: 11, alignment: .center)
+                        .frame(width: 12, alignment: .center)
 
                     Text(entry.name)
                         .font(.system(size: 12, design: .monospaced))
@@ -509,25 +511,28 @@ private struct ProcessTabRow: View {
             if programStatus?.state == .done {
                 ProrabIcon(glyph: .statusDone, size: 11, gridStrokeWidth: 1.8)
                     .foregroundStyle(isFocused ? Color.white : Color.green)
+            } else if hasWarning {
+                ProrabIcon(glyph: .statusWarning, size: 11)
+                    .foregroundStyle(isFocused ? Color.white : Color.orange)
             } else {
-                ProrabIcon(glyph: .statusRunning, size: 11)
-                    .foregroundStyle(isFocused ? Color.white : (hasWarning ? Color.orange : Color.green))
+                ProrabIcon(glyph: .statusRunning, size: 12)
+                    .foregroundStyle(isFocused ? Color.white : Color.green)
             }
         case .needsAttention:
-            ProrabIcon(glyph: .statusAttention, size: 11)
+            ProrabIcon(glyph: .statusAttention, size: 12)
                 .foregroundStyle(isFocused ? Color.white : Color.orange)
         case .programError:
-            ProrabIcon(glyph: .statusError, size: 11)
+            ProrabIcon(glyph: .statusError, size: 12)
                 .foregroundStyle(isFocused ? Color.white : Color.red)
         case .stopping:
             ProrabIcon(glyph: .statusStopping, size: 11)
                 .foregroundStyle(isFocused ? Color.white.opacity(0.8) : Color.secondary)
         case .buildError:
-            ProrabIcon(glyph: .statusError, size: 11)
+            ProrabIcon(glyph: .statusError, size: 12)
                 .foregroundStyle(isFocused ? Color.white : Color.red)
         case let .exited(code):
             if code != 0 {
-                ProrabIcon(glyph: .statusFailed, size: 11)
+                ProrabIcon(glyph: .statusError, size: 12)
                     .foregroundStyle(isFocused ? Color.white : Color.red)
             } else {
                 ProrabIcon(glyph: .statusDone, size: 11, gridStrokeWidth: 1.7)
@@ -587,7 +592,7 @@ private struct ProcessTabRow: View {
             return Color.accentColor
         }
         if isActive {
-            return Color.accentColor.opacity(0.14)
+            return Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14)
         }
         return Color.clear
     }

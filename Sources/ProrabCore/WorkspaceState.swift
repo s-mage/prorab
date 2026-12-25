@@ -53,6 +53,13 @@ public final class WorkspaceState {
     public static let maxTerminalFontSize: Double = 28.0
     public private(set) var terminalFontSize: Double = WorkspaceState.defaultTerminalFontSize
 
+    /// Active light/dark color scheme synced from macOS appearance; drives terminal themes live.
+    public private(set) var colorScheme: TerminalColorScheme = .light
+
+    public var terminalTheme: TerminalTheme {
+        TerminalTheme.defaultTheme(for: colorScheme)
+    }
+
     /// Backwards-compatible alias for the focused pane. Setting it opens/focuses that single slot.
     public var selectedProcess: ProcessSelection? {
         get { focusedProcess }
@@ -78,12 +85,14 @@ public final class WorkspaceState {
         projects: [ProjectEntry] = [],
         spawnsProcesses: Bool = true,
         shell: String = PtySession.defaultShell(),
-        logsDirectory: URL? = RollingLogWriter.defaultLogsDirectory
+        logsDirectory: URL? = RollingLogWriter.defaultLogsDirectory,
+        colorScheme: TerminalColorScheme = .light
     ) {
         self.store = store
         self.spawnsProcesses = spawnsProcesses
         self.shell = shell
         self.logsDirectory = logsDirectory
+        self.colorScheme = colorScheme
         if let store, projects.isEmpty {
             do {
                 self.projects = try store.load()
@@ -200,6 +209,16 @@ public final class WorkspaceState {
 
     public func dismissUndoBanner() {
         lastRemovedProject = nil
+    }
+
+    /// Switches all existing and future terminal sessions to match the active macOS appearance.
+    public func setColorScheme(_ newScheme: TerminalColorScheme) {
+        guard newScheme != colorScheme else { return }
+        colorScheme = newScheme
+        let theme = terminalTheme
+        for session in sessions.values {
+            session.setTheme(theme)
+        }
     }
 
     // MARK: - Project Lifecycle (Run / Stop / Reload & Restart)
@@ -571,7 +590,8 @@ public final class WorkspaceState {
                 projectName: project.displayName,
                 entry: entry,
                 workingDirectory: project.workingDirectory,
-                logsDirectory: logsDirectory
+                logsDirectory: logsDirectory,
+                theme: terminalTheme
             )
             session.showNotRunningHint()
             sessions[selection] = session
@@ -588,7 +608,8 @@ public final class WorkspaceState {
                 projectName: project.displayName,
                 entry: entry,
                 workingDirectory: project.workingDirectory,
-                logsDirectory: logsDirectory
+                logsDirectory: logsDirectory,
+                theme: terminalTheme
             )
             sessions[selection] = session
             session.start(shell: shell)

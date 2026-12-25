@@ -453,7 +453,8 @@ final class TerminalNSView: NSView {
             cachedSnapshot = fresh
             snapshot = fresh
         } else {
-            let bg = TerminalTheme.boringTomorrow.background
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let bg = (isDark ? TerminalTheme.defaultDark : TerminalTheme.boringTomorrow).background
             context.setFillColor(Self.cgColor(bg))
             context.fill(drawRect)
             return
@@ -513,9 +514,18 @@ final class TerminalNSView: NSView {
 
         // 2b. Draw active search match highlights (`Cmd+F`) under text so characters stay sharp.
         if !snapshot.searchHighlights.isEmpty {
-            let matchFill = CGColor(srgbRed: 246.0 / 255.0, green: 214.0 / 255.0, blue: 118.0 / 255.0, alpha: 0.58)
-            let activeFill = CGColor(srgbRed: 210.0 / 255.0, green: 75.0 / 255.0, blue: 45.0 / 255.0, alpha: 0.24)
-            let activeBorder = CGColor(srgbRed: 210.0 / 255.0, green: 75.0 / 255.0, blue: 45.0 / 255.0, alpha: 0.95)
+            let matchFill: CGColor
+            let activeFill: CGColor
+            let activeBorder: CGColor
+            if snapshot.isDark {
+                matchFill = CGColor(srgbRed: 246.0 / 255.0, green: 214.0 / 255.0, blue: 118.0 / 255.0, alpha: 0.24)
+                activeFill = CGColor(srgbRed: 210.0 / 255.0, green: 75.0 / 255.0, blue: 45.0 / 255.0, alpha: 0.42)
+                activeBorder = CGColor(srgbRed: 238.0 / 255.0, green: 107.0 / 255.0, blue: 77.0 / 255.0, alpha: 0.95)
+            } else {
+                matchFill = CGColor(srgbRed: 246.0 / 255.0, green: 214.0 / 255.0, blue: 118.0 / 255.0, alpha: 0.58)
+                activeFill = CGColor(srgbRed: 210.0 / 255.0, green: 75.0 / 255.0, blue: 45.0 / 255.0, alpha: 0.24)
+                activeBorder = CGColor(srgbRed: 210.0 / 255.0, green: 75.0 / 255.0, blue: 45.0 / 255.0, alpha: 0.95)
+            }
 
             for highlight in snapshot.searchHighlights {
                 let rowY = Self.verticalPadding + CGFloat(highlight.row) * cellHeight

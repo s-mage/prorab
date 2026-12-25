@@ -23,12 +23,13 @@ public enum GhosttyTerminalError: Error, LocalizedError, Sendable {
 ///
 /// Documentation: https://lib.ghostty.org/vt/
 public final class GhosttyTerminalEngine: @unchecked Sendable {
-    /// Bridges C callbacks (DSR/DA `write_pty`, OSC 7501 program status, semantic prompt)
-    /// back to Swift closures safely.
+    /// Bridges C callbacks (DSR/DA `write_pty`, color-scheme queries, OSC 7501 program status,
+    /// semantic prompt) back to Swift closures safely.
     private final class CallbackBridge {
         var onWritePty: (@Sendable (Data) -> Void)?
         var onProgramStatus: (@Sendable (ProgramStatusReport) -> Void)?
         var onPromptStart: (@Sendable () -> Void)?
+        var colorScheme: GhosttyColorScheme = GHOSTTY_COLOR_SCHEME_LIGHT
     }
 
     // Frozen bit layout of `GhosttyStyleFlags` (see `ghostty/vt/style.h` lines 126-169).
@@ -55,7 +56,7 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
     private let keyEncoder: GhosttyKeyEncoder
     private let keyEvent: GhosttyKeyEvent
     private let callbackBridge = CallbackBridge()
-    private let theme: TerminalTheme
+    private var theme: TerminalTheme
 
     private var activeSearchQuery: String = ""
     private var updateHandler: (@Sendable () -> Void)?
@@ -155,6 +156,7 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
 
     deinit {
         terminalLock.lock()
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, nil)
@@ -195,6 +197,51 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
         terminalLock.lock()
         updateHandler = handler
         terminalLock.unlock()
+    }
+
+    /// Applies a new terminal color theme live, updating default colors, 256-color palette,
+    /// and emitting a DEC mode 2031 color-scheme change report if the running program requested it.
+    public func setTheme(_ newTheme: TerminalTheme) {
+        terminalLock.lock()
+        guard theme != newTheme else {
+            terminalLock.unlock()
+            return
+        }
+
+        let schemeChanged = (theme.isDark != newTheme.isDark)
+        theme = newTheme
+        applyThemeLocked(newTheme)
+
+        var reportData: Data?
+        var writePty: (@Sendable (Data) -> Void)?
+        if schemeChanged {
+            var modeConfig = GhosttyTerminalModeConfig(
+                mode: ghostty_mode_new(2031, false),
+                value: false
+            )
+            if ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &modeConfig) == GHOSTTY_SUCCESS,
+               modeConfig.value
+            {
+                var buf = [UInt8](repeating: 0, count: 32)
+                var written = 0
+                let scheme = newTheme.isDark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT
+                let encoded = buf.withUnsafeMutableBufferPointer { ptr -> GhosttyResult in
+                    ghostty_color_scheme_report_encode(scheme, ptr.baseAddress, ptr.count, &written)
+                }
+                if encoded == GHOSTTY_SUCCESS && written > 0 {
+                    reportData = Data(buf.prefix(written))
+                    writePty = callbackBridge.onWritePty
+                }
+            }
+        }
+
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        if let reportData {
+            writePty?(reportData)
+        }
+        handler?()
     }
 
     /// Feeds raw PTY output bytes into libghostty-vt's VT parser.
@@ -576,6 +623,7 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
         _ = ghostty_render_state_begin_update(renderState, terminal)
         let scrollbar = readScrollbarLocked()
         let searchHighlights = readViewportSearchHighlightsLocked(scrollbar: scrollbar)
+        let currentTheme = theme
         terminalLock.unlock()
 
         _ = ghostty_render_state_end_update(renderState)
@@ -712,11 +760,12 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
         return TerminalSnapshot(
             cols: Int(cols),
             rows: Int(rows),
+            isDark: currentTheme.isDark,
             defaultBackground: defaultBg,
             defaultForeground: defaultFg,
-            cursorForeground: theme.cursorForeground,
-            selectionBackground: theme.selectionBackground,
-            selectionForeground: theme.selectionForeground,
+            cursorForeground: currentTheme.cursorForeground,
+            selectionBackground: currentTheme.selectionBackground,
+            selectionForeground: currentTheme.selectionForeground,
             cursor: cursor,
             grid: grid,
             totalRows: Int(scrollbar.total),
@@ -728,26 +777,38 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
 
     // MARK: - Private
 
-    private func configureDefaults(
-        maxScrollbackLines: Int,
-        maxScrollbackBytes: Int,
-        theme: TerminalTheme
-    ) {
-        var bg = GhosttyColorRgb(r: theme.background.r, g: theme.background.g, b: theme.background.b)
-        var fg = GhosttyColorRgb(r: theme.foreground.r, g: theme.foreground.g, b: theme.foreground.b)
-        var cursor = GhosttyColorRgb(r: theme.cursorBackground.r, g: theme.cursorBackground.g, b: theme.cursorBackground.b)
+    private func applyThemeLocked(_ activeTheme: TerminalTheme) {
+        callbackBridge.colorScheme = activeTheme.isDark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT
+
+        var bg = GhosttyColorRgb(r: activeTheme.background.r, g: activeTheme.background.g, b: activeTheme.background.b)
+        var fg = GhosttyColorRgb(r: activeTheme.foreground.r, g: activeTheme.foreground.g, b: activeTheme.foreground.b)
+        var cursor = GhosttyColorRgb(
+            r: activeTheme.cursorBackground.r,
+            g: activeTheme.cursorBackground.g,
+            b: activeTheme.cursorBackground.b
+        )
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg)
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg)
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor)
 
-        if theme.palette.count == 256 {
-            let cPalette = theme.palette.map { GhosttyColorRgb(r: $0.r, g: $0.g, b: $0.b) }
+        if activeTheme.palette.count == 256 {
+            let cPalette = activeTheme.palette.map { GhosttyColorRgb(r: $0.r, g: $0.g, b: $0.b) }
             cPalette.withUnsafeBufferPointer { ptr in
                 if let base = ptr.baseAddress {
                     _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, base)
                 }
             }
+        } else {
+            _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, nil)
         }
+    }
+
+    private func configureDefaults(
+        maxScrollbackLines: Int,
+        maxScrollbackBytes: Int,
+        theme: TerminalTheme
+    ) {
+        applyThemeLocked(theme)
 
         var maxBytes = maxScrollbackBytes
         var maxLines = maxScrollbackLines
@@ -756,6 +817,18 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
 
         let userdata = Unmanaged.passUnretained(callbackBridge).toOpaque()
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, userdata)
+
+        let colorSchemeCallback: GhosttyTerminalColorSchemeFn = { _, userdata, outScheme in
+            guard let userdata, let outScheme else { return false }
+            let bridge = Unmanaged<CallbackBridge>.fromOpaque(userdata).takeUnretainedValue()
+            outScheme.pointee = bridge.colorScheme
+            return true
+        }
+        _ = ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_COLOR_SCHEME,
+            unsafeBitCast(colorSchemeCallback, to: UnsafeRawPointer.self)
+        )
 
         let writePtyCallback: GhosttyTerminalWritePtyFn = { _, userdata, bytes, len in
             guard let userdata, let bytes, len > 0 else { return }

@@ -25,3 +25,7 @@ Source: https://smagin.fyi/posts/popovers/
 
 - For UI design, naming controls, UX copy, design feedback, and **any explicit UI/UX audit**, activate the workspace skill [ui-reference](.agents/skills/ui-reference/SKILL.md) (based on Ilya Birman's dictionary at https://ilyabirman.ru/reference/ and audit method at https://ilyabirman.ru/reference/audit.md).
 - Always fetch the live dictionary page when performing an audit, quote entries verbatim with links, and follow the skill's exact output rules.
+
+## 4. Writing Style
+
+- Follow [.agents/rules/writing-style.md](.agents/rules/writing-style.md) when writing plans, design docs, architecture explainers, and technical documentation.

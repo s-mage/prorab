@@ -164,13 +164,14 @@ public final class ProcessSession: Identifiable {
         projectName: String,
         entry: ProcfileEntry,
         workingDirectory: String,
-        logsDirectory: URL? = RollingLogWriter.defaultLogsDirectory
+        logsDirectory: URL? = RollingLogWriter.defaultLogsDirectory,
+        theme: TerminalTheme = .boringTomorrow
     ) throws {
         self.id = id
         self.projectName = projectName
         self.entry = entry
         self.workingDirectory = workingDirectory
-        self.terminal = try GhosttyTerminalEngine(cols: 80, rows: 24)
+        self.terminal = try GhosttyTerminalEngine(cols: 80, rows: 24, theme: theme)
 
         let writer = logsDirectory.map {
             RollingLogWriter(projectName: projectName, processName: entry.name, baseDirectory: $0)
@@ -200,6 +201,11 @@ public final class ProcessSession: Identifiable {
 
     public nonisolated func setDirtyObserver(_ observer: (@Sendable () -> Void)?) {
         dirtyObserver.set(observer)
+    }
+
+    /// Updates this session's terminal color theme live without disturbing running output.
+    public func setTheme(_ theme: TerminalTheme) {
+        terminal.setTheme(theme)
     }
 
     /// Launches the Procfile command inside a fresh login shell PTY.

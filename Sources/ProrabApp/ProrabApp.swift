@@ -8,9 +8,16 @@ import ProrabCore
 @main
 struct ProrabApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var workspace = WorkspaceState(store: .default)
+    @State private var workspace = WorkspaceState(
+        store: .default,
+        colorScheme: ProrabApp.initialColorScheme()
+    )
     @State private var controlServer: ControlServer?
     @State private var isSidebarVisible = true
+
+    private static func initialColorScheme() -> TerminalColorScheme {
+        UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" ? .dark : .light
+    }
 
     private var focusedSession: ProcessSession? {
         workspace.focusedProcess.flatMap { workspace.session(for: $0) }

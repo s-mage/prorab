@@ -16,34 +16,52 @@ enum ProrabChrome {
 struct ContentView: View {
     var workspace: WorkspaceState
     @Binding var isSidebarVisible: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var surfaceBackground: Color {
+        ProrabPalette.surfaceBackground(for: colorScheme)
+    }
 
     var body: some View {
-        if workspace.projects.isEmpty {
-            WelcomeEmptyView(workspace: workspace)
-                .ignoresSafeArea(.all, edges: .top)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .textBackgroundColor))
-        } else {
-            HSplitView {
-                if isSidebarVisible {
-                    SidebarView(workspace: workspace)
-                        .ignoresSafeArea(.all, edges: .top)
-                        .frame(minWidth: 230, idealWidth: 270, maxWidth: 420)
-                        .background(Color(nsColor: .textBackgroundColor))
-                }
-
-                ProcessDetailView(workspace: workspace, isSidebarVisible: isSidebarVisible)
+        Group {
+            if workspace.projects.isEmpty {
+                WelcomeEmptyView(workspace: workspace)
                     .ignoresSafeArea(.all, edges: .top)
-                    .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .textBackgroundColor))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(surfaceBackground)
+            } else {
+                HSplitView {
+                    if isSidebarVisible {
+                        SidebarView(workspace: workspace)
+                            .ignoresSafeArea(.all, edges: .top)
+                            .frame(minWidth: 230, idealWidth: 270, maxWidth: 420)
+                            .background(surfaceBackground)
+                    }
+
+                    ProcessDetailView(workspace: workspace, isSidebarVisible: isSidebarVisible)
+                        .ignoresSafeArea(.all, edges: .top)
+                        .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                        .background(surfaceBackground)
+                }
             }
         }
+        .onAppear {
+            syncColorScheme(colorScheme)
+        }
+        .onChange(of: colorScheme) { _, newScheme in
+            syncColorScheme(newScheme)
+        }
+    }
+
+    private func syncColorScheme(_ scheme: ColorScheme) {
+        workspace.setColorScheme(scheme == .dark ? .dark : .light)
     }
 }
 
 /// Clean single-pane welcome state shown when no Procfiles have been registered yet.
 private struct WelcomeEmptyView: View {
     var workspace: WorkspaceState
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
@@ -52,7 +70,7 @@ private struct WelcomeEmptyView: View {
 
             if let storageError = workspace.storageError {
                 HStack(spacing: 6) {
-                    ProrabIcon(glyph: .statusError, size: 12)
+                    ProrabIcon(glyph: .statusWarning, size: 12)
                         .foregroundStyle(.orange)
                     Text(storageError)
                         .font(.system(size: 12))
@@ -114,7 +132,7 @@ private struct WelcomeEmptyView: View {
                     }
                     .buttonStyle(.borderless)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ProrabPalette.vermilion)
+                    .foregroundStyle(ProrabPalette.vermilionText(for: colorScheme))
                     Button {
                         workspace.dismissUndoBanner()
                     } label: {

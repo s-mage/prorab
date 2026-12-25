@@ -1,10 +1,19 @@
 import Foundation
+import GhosttyVt
+
+/// Platform-neutral light/dark appearance selector used to resolve default terminal themes
+/// and respond to terminal color-scheme queries (`CSI ? 996 n` / mode `2031`).
+public enum TerminalColorScheme: String, Equatable, Sendable {
+    case light
+    case dark
+}
 
 /// Full terminal color scheme translated cleanly into `libghostty-vt` terminal options
 /// (`COLOR_FOREGROUND`, `COLOR_BACKGROUND`, `COLOR_CURSOR`, and the 256-entry `COLOR_PALETTE`)
 /// plus renderer-side cursor text and selection colors.
 public struct TerminalTheme: Equatable, Sendable {
     public let name: String
+    public let isDark: Bool
     public let foreground: TerminalRGB
     public let background: TerminalRGB
     public let cursorBackground: TerminalRGB
@@ -16,6 +25,7 @@ public struct TerminalTheme: Equatable, Sendable {
 
     public init(
         name: String,
+        isDark: Bool = false,
         foreground: TerminalRGB,
         background: TerminalRGB,
         cursorBackground: TerminalRGB,
@@ -25,6 +35,7 @@ public struct TerminalTheme: Equatable, Sendable {
         palette: [TerminalRGB]
     ) {
         self.name = name
+        self.isDark = isDark
         self.foreground = foreground
         self.background = background
         self.cursorBackground = cursorBackground
@@ -33,6 +44,40 @@ public struct TerminalTheme: Equatable, Sendable {
         self.selectionForeground = selectionForeground
         self.palette = palette
     }
+
+    public static func defaultTheme(for colorScheme: TerminalColorScheme) -> TerminalTheme {
+        switch colorScheme {
+        case .light:
+            return .boringTomorrow
+        case .dark:
+            return .defaultDark
+        }
+    }
+
+    /// Initial dark theme using Prorab's original default colors (`#1C1E26` / `#E6E8EE`)
+    /// paired with `libghostty-vt`'s built-in 256-color palette (`ghostty_color_palette_default`).
+    public static let defaultDark: TerminalTheme = {
+        var rawPalette = [GhosttyColorRgb](
+            repeating: GhosttyColorRgb(r: 0, g: 0, b: 0),
+            count: 256
+        )
+        rawPalette.withUnsafeMutableBufferPointer { buf in
+            if let base = buf.baseAddress {
+                ghostty_color_palette_default(base)
+            }
+        }
+        return TerminalTheme(
+            name: "Default Dark",
+            isDark: true,
+            foreground: TerminalRGB(hex: 0xE6E8EE),
+            background: TerminalRGB(hex: 0x1C1E26),
+            cursorBackground: TerminalRGB(hex: 0xE6E8EE),
+            cursorForeground: TerminalRGB(hex: 0x1C1E26),
+            selectionBackground: TerminalRGB(hex: 0x3D4C6B),
+            selectionForeground: TerminalRGB(hex: 0xE6E8EE),
+            palette: rawPalette.map { TerminalRGB(r: $0.r, g: $0.g, b: $0.b) }
+        )
+    }()
 
     /// Boring Tomorrow light theme translated from `boring-tomorrow/wezterm/Boring Tomorrow.toml`.
     public static let boringTomorrow: TerminalTheme = {
@@ -87,6 +132,7 @@ public struct TerminalTheme: Equatable, Sendable {
 
         return TerminalTheme(
             name: "Boring Tomorrow",
+            isDark: false,
             foreground: TerminalRGB(hex: 0x000000),
             background: TerminalRGB(hex: 0xffffff),
             cursorBackground: TerminalRGB(hex: 0x0064bc),

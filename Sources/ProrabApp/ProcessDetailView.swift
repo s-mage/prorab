@@ -234,7 +234,7 @@ private struct TerminalPaneView: View {
             HStack(spacing: 4) {
                 if let excerpt = session?.lastErrorExcerpt, !excerpt.isEmpty {
                     PaneActionButton(
-                        systemImage: "exclamationmark.triangle",
+                        glyph: .copyError,
                         helpText: "Copy Last Error",
                         tint: .red,
                         action: { copyToPasteboard(excerpt, feedback: "Copied error") }
@@ -243,7 +243,7 @@ private struct TerminalPaneView: View {
 
                 if let logURL = session?.logFileURL {
                     PaneActionButton(
-                        systemImage: "doc.on.clipboard",
+                        glyph: .copyLog,
                         helpText: "Copy Log Path",
                         action: { copyToPasteboard(logURL.path, feedback: "Copied log path") }
                     )
@@ -251,28 +251,28 @@ private struct TerminalPaneView: View {
 
                 if status.isActiveOrStopping {
                     PaneActionButton(
-                        systemImage: "stop.fill",
+                        glyph: .stop,
                         helpText: status == .stopping ? "Stopping…" : "Stop \(entry.name)",
                         isDisabled: status == .stopping,
                         action: { workspace.stopProcess(selection: selection) }
                     )
 
                     PaneActionButton(
-                        systemImage: "arrow.clockwise",
+                        glyph: .reload,
                         helpText: "Restart \(entry.name)",
                         isDisabled: status == .stopping,
                         action: { workspace.restartProcess(selection: selection) }
                     )
                 } else {
                     PaneActionButton(
-                        systemImage: "play.fill",
+                        glyph: .play,
                         helpText: "Start \(entry.name)",
                         action: { workspace.restartProcess(selection: selection) }
                     )
                 }
 
                 PaneActionButton(
-                    systemImage: "xmark",
+                    glyph: .close,
                     helpText: "Hide Pane (keeps process running)",
                     action: { workspace.deactivateProcess(selection) }
                 )
@@ -342,8 +342,7 @@ private struct TerminalPaneView: View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(issues) { issue in
                 HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10))
+                    ProrabIcon(glyph: .statusError, size: 10)
                         .foregroundStyle(.orange)
                     Text("Procfile line \(issue.lineNumber): \(issue.message)")
                         .font(.system(size: 11))
@@ -372,7 +371,7 @@ private struct TerminalPaneView: View {
 }
 
 private struct PaneActionButton: View {
-    let systemImage: String
+    let glyph: ProrabGlyph
     let helpText: String
     var tint: Color = .primary
     var isDisabled: Bool = false
@@ -380,8 +379,7 @@ private struct PaneActionButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 10.5))
+            ProrabIcon(glyph: glyph, size: 13)
                 .foregroundStyle(isDisabled ? AnyShapeStyle(.quaternary) : AnyShapeStyle(tint))
                 .frame(width: 20, height: 20)
                 .contentShape(Rectangle())

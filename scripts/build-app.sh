@@ -6,7 +6,7 @@ set -euo pipefail
 #   ./scripts/build-app.sh [debug|release] [--universal] [extra swift build args...]
 #
 # Environment:
-#   VERSION    Override CFBundleShortVersionString (default: 0.1.0)
+#   VERSION    Override CFBundleShortVersionString (default: 0.1.1)
 #   UNIVERSAL  Set to 1 to build a universal (arm64 + x86_64) binary
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,7 +30,7 @@ if [[ "${UNIVERSAL_BUILD}" == "1" ]]; then
     EXTRA_SWIFTPM_ARGS=(--arch arm64 --arch x86_64 ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"})
 fi
 
-APP_VERSION="${VERSION:-0.1.0}"
+APP_VERSION="${VERSION:-0.1.1}"
 APP_VERSION="${APP_VERSION#v}"
 APP_DIR="${ROOT_DIR}/build/Prorab.app"
 CONTENTS_DIR="${APP_DIR}/Contents"

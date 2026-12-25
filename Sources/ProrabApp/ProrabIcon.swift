@@ -1,0 +1,215 @@
+import SwiftUI
+
+/// Custom sharp-cornered geometric icon set for Prorab, drawn on a unified `16 × 16` optical keyline grid.
+///
+/// Design principles:
+/// - **No rounded corners:** sharp 90° miter joins and butt/square line caps throughout.
+/// - **Uniform visual weight:** all action icons (`play`, `stop`, `reload`, `copyLog`, `copyError`,
+///   `close`, `plus`) use the same outlined stroke weight so filled and stroked icons never clash.
+/// - **Optical sizing & alignment:** heavy squares (`stop`: `8.6 × 8.6`) sit slightly inset relative to
+///   open circles (`reload`: `9.8 × 9.8`) and asymmetric triangles (`play`: shifted `+0.6` right) so
+///   neighboring buttons feel identical in size and centered on one axis.
+enum ProrabGlyph: Sendable {
+    // Action icons (outlined, uniform weight)
+    case play
+    case stop
+    case reload
+    case copyLog
+    case copyError
+    case close
+    case plus
+
+    // Status icons (sharp geometric industrial indicators)
+    case statusRunning
+    case statusStopped
+    case statusStopping
+    case statusDone
+    case statusAttention
+    case statusError
+    case statusFailed
+}
+
+struct ProrabIcon: View {
+    let glyph: ProrabGlyph
+    var size: CGFloat = 12
+    /// Stroke thickness on the `16 × 16` design grid (scaled proportionally to `size`).
+    var gridStrokeWidth: CGFloat = 1.6
+
+    var body: some View {
+        Canvas { context, canvasSize in
+            let s = min(canvasSize.width, canvasSize.height) / 16.0
+            let ox = (canvasSize.width - 16.0 * s) / 2.0
+            let oy = (canvasSize.height - 16.0 * s) / 2.0
+
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: ox + x * s, y: oy + y * s)
+            }
+
+            func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+                CGRect(x: ox + x * s, y: oy + y * s, width: w * s, height: h * s)
+            }
+
+            let stroke = StrokeStyle(
+                lineWidth: max(1.0, gridStrokeWidth * s),
+                lineCap: .butt,
+                lineJoin: .miter,
+                miterLimit: 4
+            )
+            let squareStroke = StrokeStyle(
+                lineWidth: max(1.0, gridStrokeWidth * s),
+                lineCap: .square,
+                lineJoin: .miter,
+                miterLimit: 4
+            )
+
+            switch glyph {
+            case .play:
+                // Optically shifted +0.6 right so triangle centroid sits dead-center.
+                var p = Path()
+                p.move(to: pt(4.6, 3.0))
+                p.addLine(to: pt(12.9, 8.0))
+                p.addLine(to: pt(4.6, 13.0))
+                p.closeSubpath()
+                context.stroke(p, with: .foreground, style: stroke)
+
+            case .stop:
+                // Inset slightly (`8.6 × 8.6`) to match optical mass of circular `reload` and `play`.
+                let p = Path(rect(3.7, 3.7, 8.6, 8.6))
+                context.stroke(p, with: .foreground, style: stroke)
+
+            case .reload:
+                // 280° clockwise arc ending cleanly at 315° (tangent = +45° down-right) into a
+                // pixel-sharp axis-aligned 90° `┘` arrowhead with `.butt` caps (no square-cap blobbing).
+                let radius = 5.0 * s
+                let center = pt(8.0, 8.0)
+                var arc = Path()
+                arc.addArc(
+                    center: center,
+                    radius: radius,
+                    startAngle: .degrees(35),
+                    endAngle: .degrees(315),
+                    clockwise: false
+                )
+                context.stroke(arc, with: .foreground, style: stroke)
+
+                var head = Path()
+                head.move(to: pt(11.8, 1.6))
+                head.addLine(to: pt(11.8, 4.8))
+                head.addLine(to: pt(8.6, 4.8))
+                context.stroke(head, with: .foreground, style: stroke)
+
+            case .copyLog:
+                // Sharp rectangular log sheet (`8.6 × 10.4`) with two crisp lines.
+                let sheet = Path(rect(3.7, 2.8, 8.6, 10.4))
+                context.stroke(sheet, with: .foreground, style: stroke)
+
+                var lines = Path()
+                lines.move(to: pt(5.8, 6.4))
+                lines.addLine(to: pt(10.2, 6.4))
+                lines.move(to: pt(5.8, 9.6))
+                lines.addLine(to: pt(9.2, 9.6))
+                context.stroke(lines, with: .foreground, style: stroke)
+
+            case .copyError:
+                // Sharp-cornered outlined warning triangle + crisp `!` bar and square dot.
+                var tri = Path()
+                tri.move(to: pt(8.0, 2.6))
+                tri.addLine(to: pt(13.8, 13.0))
+                tri.addLine(to: pt(2.2, 13.0))
+                tri.closeSubpath()
+                context.stroke(tri, with: .foreground, style: stroke)
+
+                var bang = Path()
+                bang.move(to: pt(8.0, 6.3))
+                bang.addLine(to: pt(8.0, 9.5))
+                context.stroke(bang, with: .foreground, style: stroke)
+
+                context.fill(Path(rect(7.2, 10.4, 1.6, 1.5)), with: .foreground)
+
+            case .close:
+                // Sharp diagonal cross matching `stop`'s `8.6 × 8.6` optical footprint.
+                var xPath = Path()
+                xPath.move(to: pt(3.7, 3.7))
+                xPath.addLine(to: pt(12.3, 12.3))
+                xPath.move(to: pt(12.3, 3.7))
+                xPath.addLine(to: pt(3.7, 12.3))
+                context.stroke(xPath, with: .foreground, style: squareStroke)
+
+            case .plus:
+                // Sharp geometric plus (`9.2 × 9.2`).
+                var plus = Path()
+                plus.move(to: pt(8.0, 3.4))
+                plus.addLine(to: pt(8.0, 12.6))
+                plus.move(to: pt(3.4, 8.0))
+                plus.addLine(to: pt(12.6, 8.0))
+                context.stroke(plus, with: .foreground, style: stroke)
+
+            // MARK: - Status Icons
+
+            case .statusRunning:
+                // Crisp industrial square lamp sized to match 12 pt monospace x-height (`~7 pt` at 11 pt slot).
+                context.fill(Path(rect(3.0, 3.0, 10.0, 10.0)), with: .foreground)
+
+            case .statusStopped:
+                // Crisp hollow square matching `.statusRunning` footprint.
+                context.stroke(Path(rect(3.0, 3.0, 10.0, 10.0)), with: .foreground, style: stroke)
+
+            case .statusStopping:
+                // Hollow square with centered inner square (transitional state).
+                context.stroke(Path(rect(3.0, 3.0, 10.0, 10.0)), with: .foreground, style: stroke)
+                context.fill(Path(rect(6.4, 6.4, 3.2, 3.2)), with: .foreground)
+
+            case .statusDone:
+                // Sharp-cornered geometric checkmark (square cap, miter join).
+                var check = Path()
+                check.move(to: pt(2.8, 8.4))
+                check.addLine(to: pt(6.5, 12.0))
+                check.addLine(to: pt(13.4, 4.2))
+                context.stroke(check, with: .foreground, style: squareStroke)
+
+            case .statusAttention:
+                // Geometric sharp-edged raised palm (Constructivist halt hand, zero rounded blobs).
+                // 4 vertical finger bars + right-angled thumb + solid rectangular palm.
+                context.fill(Path(rect(4.0, 3.0, 1.8, 5.4)), with: .foreground)  // index
+                context.fill(Path(rect(6.5, 1.8, 1.8, 6.6)), with: .foreground)  // middle
+                context.fill(Path(rect(9.0, 2.4, 1.8, 6.0)), with: .foreground)  // ring
+                context.fill(Path(rect(11.5, 4.0, 1.7, 4.4)), with: .foreground) // pinky
+                // Thumb jutting cleanly to the left
+                context.fill(Path(rect(1.6, 7.6, 2.6, 2.0)), with: .foreground)
+                context.fill(Path(rect(2.4, 9.2, 2.2, 2.2)), with: .foreground)
+                // Solid rectangular palm base
+                context.fill(Path(rect(4.0, 8.0, 9.2, 6.2)), with: .foreground)
+
+            case .statusError:
+                // Solid sharp-cornered warning triangle with punched-out `!` (even-odd fill).
+                var p = Path()
+                p.move(to: pt(8.0, 1.8))
+                p.addLine(to: pt(14.8, 13.8))
+                p.addLine(to: pt(1.2, 13.8))
+                p.closeSubpath()
+                // Cutout `!` bar + square dot
+                p.addRect(rect(7.1, 5.8, 1.8, 4.2))
+                p.addRect(rect(7.1, 10.9, 1.8, 1.7))
+                context.fill(p, with: .foreground, style: FillStyle(eoFill: true))
+
+            case .statusFailed:
+                // Solid sharp square with punched-out diagonal `×` (non-zero exit).
+                var p = Path()
+                p.addRect(rect(2.4, 2.4, 11.2, 11.2))
+                context.fill(p, with: .foreground)
+
+                // Punch out a crisp `×` using destinationOut blend so it reveals row background.
+                var xCut = Path()
+                xCut.move(to: pt(5.0, 5.0))
+                xCut.addLine(to: pt(11.0, 11.0))
+                xCut.move(to: pt(11.0, 5.0))
+                xCut.addLine(to: pt(5.0, 11.0))
+                context.blendMode = .destinationOut
+                context.stroke(xCut, with: .foreground, style: squareStroke)
+            }
+        }
+        .frame(width: size, height: size)
+        .compositingGroup()
+        .accessibilityHidden(true)
+    }
+}

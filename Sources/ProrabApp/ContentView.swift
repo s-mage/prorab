@@ -29,7 +29,7 @@ struct ContentView: View {
                     SidebarView(workspace: workspace)
                         .ignoresSafeArea(.all, edges: .top)
                         .frame(minWidth: 230, idealWidth: 270, maxWidth: 420)
-                        .background(Color(nsColor: .windowBackgroundColor))
+                        .background(Color(nsColor: .textBackgroundColor))
                 }
 
                 ProcessDetailView(workspace: workspace, isSidebarVisible: isSidebarVisible)
@@ -52,7 +52,7 @@ private struct WelcomeEmptyView: View {
 
             if let storageError = workspace.storageError {
                 HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    ProrabIcon(glyph: .statusError, size: 12)
                         .foregroundStyle(.orange)
                     Text(storageError)
                         .font(.system(size: 12))
@@ -61,8 +61,7 @@ private struct WelcomeEmptyView: View {
                     Button {
                         workspace.storageError = nil
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10))
+                        ProrabIcon(glyph: .close, size: 10)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -82,10 +81,13 @@ private struct WelcomeEmptyView: View {
                     Button {
                         workspace.addProjects(urls: ProcfilePicker.pickFiles())
                     } label: {
-                        Label("Add Procfile…", systemImage: "plus")
-                            .font(.system(size: 13, weight: .medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                        HStack(spacing: 6) {
+                            ProrabIcon(glyph: .plus, size: 12, gridStrokeWidth: 1.8)
+                            Text("Add Procfile…")
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(ProrabPalette.vermilion)
@@ -116,8 +118,7 @@ private struct WelcomeEmptyView: View {
                     Button {
                         workspace.dismissUndoBanner()
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10))
+                        ProrabIcon(glyph: .close, size: 10)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)

@@ -7,10 +7,10 @@ set -euo pipefail
 #   - dist/SHA256SUMS
 #
 # Usage:
-#   ./scripts/release.sh [v0.1.0]
+#   ./scripts/release.sh [v0.1.1]
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TAG="${1:-v0.1.0}"
+TAG="${1:-v0.1.1}"
 VERSION="${TAG#v}"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${ROOT_DIR}/build/Prorab.app"

@@ -12,7 +12,7 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             // Top bar aligned with the macOS traffic lights and the detail pane header bar.
             HStack(spacing: 6) {
-                ProrabLogoView(height: 22)
+                ProrabLogoView(variant: .header, height: ProrabChrome.topBarHeight)
                 Spacer(minLength: 0)
             }
             .padding(.leading, ProrabChrome.trafficLightInset)
@@ -57,7 +57,10 @@ struct SidebarView: View {
                 Button {
                     workspace.addProjects(urls: ProcfilePicker.pickFiles())
                 } label: {
-                    Label("Add Procfile…", systemImage: "plus")
+                    HStack(spacing: 5) {
+                        ProrabIcon(glyph: .plus, size: 11)
+                        Text("Add Procfile…")
+                    }
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.primary)
@@ -68,7 +71,10 @@ struct SidebarView: View {
                     Button {
                         workspace.runAllProjects()
                     } label: {
-                        Label("Start All", systemImage: "play.fill")
+                        HStack(spacing: 5) {
+                            ProrabIcon(glyph: .play, size: 11)
+                            Text("Start All")
+                        }
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(workspace.projects.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
@@ -79,7 +85,10 @@ struct SidebarView: View {
                     Button {
                         workspace.stopAllProjects()
                     } label: {
-                        Label("Stop All", systemImage: "stop.fill")
+                        HStack(spacing: 5) {
+                            ProrabIcon(glyph: .stop, size: 11)
+                            Text("Stop All")
+                        }
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.primary)
@@ -94,7 +103,7 @@ struct SidebarView: View {
 
     private func storageErrorBanner(_ message: String) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            ProrabIcon(glyph: .statusError, size: 11)
                 .foregroundStyle(.orange)
             Text(message)
                 .font(.system(size: 11))
@@ -104,8 +113,7 @@ struct SidebarView: View {
             Button {
                 workspace.storageError = nil
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10))
+                ProrabIcon(glyph: .close, size: 10)
                     .foregroundStyle(.primary)
             }
             .buttonStyle(.plain)
@@ -133,8 +141,7 @@ struct SidebarView: View {
             Button {
                 workspace.dismissUndoBanner()
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10))
+                ProrabIcon(glyph: .close, size: 10)
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
@@ -181,9 +188,9 @@ private struct ProjectSectionView: View {
 
             if let loadError {
                 HStack(alignment: .top, spacing: 5) {
-                    Image(systemName: "xmark.octagon.fill")
-                        .font(.system(size: 10))
+                    ProrabIcon(glyph: .statusFailed, size: 10)
                         .foregroundStyle(.red)
+                        .padding(.top, 1)
                     Text(loadError)
                         .font(.system(size: 10))
                         .foregroundStyle(.red)
@@ -222,8 +229,7 @@ private struct ProjectSectionView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(issues) { issue in
                         HStack(alignment: .top, spacing: 5) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 9))
+                            ProrabIcon(glyph: .statusError, size: 10)
                                 .foregroundStyle(.orange)
                                 .padding(.top, 1)
                             Text("Line \(issue.lineNumber): \(issue.message)")
@@ -260,26 +266,26 @@ private struct ProjectSectionView: View {
                     workspace.toggleProjectPanes(id: project.id, additive: additive)
                 }
             } label: {
-                HStack(spacing: 2) {
+                HStack(spacing: 4) {
                     if !project.fileExists {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 10))
+                        ProrabIcon(glyph: .statusError, size: 10)
                             .foregroundStyle(.orange)
-                            .padding(.trailing, 2)
                     }
 
-                    Text(project.displayName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    // Align process count directly on the project name's typographic baseline.
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(project.displayName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
 
-                    if !entries.isEmpty {
-                        Text("\(entries.count)")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .padding(.leading, 3)
+                        if !entries.isEmpty {
+                            Text("\(entries.count)")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                     }
 
                     Spacer(minLength: 4)
@@ -295,7 +301,7 @@ private struct ProjectSectionView: View {
             HStack(spacing: 2) {
                 if hasRunning {
                     SidebarActionIconButton(
-                        systemImage: "stop.fill",
+                        glyph: .stop,
                         accessibilityLabel: "Stop \(project.displayName)",
                         helpText: "Stop Project",
                         isSelectedRow: false,
@@ -304,7 +310,7 @@ private struct ProjectSectionView: View {
                     )
 
                     SidebarActionIconButton(
-                        systemImage: "arrow.clockwise",
+                        glyph: .reload,
                         accessibilityLabel: "Reload and restart \(project.displayName)",
                         helpText: "Reload & Restart Project",
                         isSelectedRow: false,
@@ -313,7 +319,7 @@ private struct ProjectSectionView: View {
                     )
                 } else {
                     SidebarActionIconButton(
-                        systemImage: "play.fill",
+                        glyph: .play,
                         accessibilityLabel: "Run \(project.displayName)",
                         helpText: "Run Project",
                         isSelectedRow: false,
@@ -416,7 +422,7 @@ private struct ProcessTabRow: View {
             HStack(spacing: 2) {
                 if status.isActiveOrStopping {
                     SidebarActionIconButton(
-                        systemImage: "stop.fill",
+                        glyph: .stop,
                         accessibilityLabel: "Stop \(entry.name)",
                         helpText: status == .stopping ? "Stopping…" : "Stop",
                         isSelectedRow: isFocused,
@@ -426,7 +432,7 @@ private struct ProcessTabRow: View {
                     )
 
                     SidebarActionIconButton(
-                        systemImage: "arrow.clockwise",
+                        glyph: .reload,
                         accessibilityLabel: "Restart \(entry.name)",
                         helpText: "Restart",
                         isSelectedRow: isFocused,
@@ -436,7 +442,7 @@ private struct ProcessTabRow: View {
                     )
                 } else {
                     SidebarActionIconButton(
-                        systemImage: "play.fill",
+                        glyph: .play,
                         accessibilityLabel: "Start \(entry.name)",
                         helpText: "Start",
                         isSelectedRow: isFocused,
@@ -501,43 +507,34 @@ private struct ProcessTabRow: View {
         switch status {
         case .running:
             if programStatus?.state == .done {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 8.5))
+                ProrabIcon(glyph: .statusDone, size: 11, gridStrokeWidth: 1.8)
                     .foregroundStyle(isFocused ? Color.white : Color.green)
             } else {
-                Image(systemName: "circle.fill")
-                    .font(.system(size: 6))
+                ProrabIcon(glyph: .statusRunning, size: 11)
                     .foregroundStyle(isFocused ? Color.white : (hasWarning ? Color.orange : Color.green))
             }
         case .needsAttention:
-            Image(systemName: "hand.raised.fill")
-                .font(.system(size: 9))
+            ProrabIcon(glyph: .statusAttention, size: 11)
                 .foregroundStyle(isFocused ? Color.white : Color.orange)
         case .programError:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 9))
+            ProrabIcon(glyph: .statusError, size: 11)
                 .foregroundStyle(isFocused ? Color.white : Color.red)
         case .stopping:
-            Image(systemName: "circle.dotted")
-                .font(.system(size: 8))
+            ProrabIcon(glyph: .statusStopping, size: 11)
                 .foregroundStyle(isFocused ? Color.white.opacity(0.8) : Color.secondary)
         case .buildError:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 9))
+            ProrabIcon(glyph: .statusError, size: 11)
                 .foregroundStyle(isFocused ? Color.white : Color.red)
         case let .exited(code):
             if code != 0 {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 9))
+                ProrabIcon(glyph: .statusFailed, size: 11)
                     .foregroundStyle(isFocused ? Color.white : Color.red)
             } else {
-                Image(systemName: "checkmark.circle")
-                    .font(.system(size: 8))
+                ProrabIcon(glyph: .statusDone, size: 11, gridStrokeWidth: 1.7)
                     .foregroundStyle(isFocused ? Color.white.opacity(0.85) : Color.secondary)
             }
         case .stopped:
-            Image(systemName: "circle")
-                .font(.system(size: 6, weight: .semibold))
+            ProrabIcon(glyph: .statusStopped, size: 11, gridStrokeWidth: 1.5)
                 .foregroundStyle(isFocused ? Color.white.opacity(0.8) : Color.secondary)
         }
     }
@@ -597,7 +594,7 @@ private struct ProcessTabRow: View {
 }
 
 private struct SidebarActionIconButton: View {
-    let systemImage: String
+    let glyph: ProrabGlyph
     let accessibilityLabel: String
     let helpText: String
     let isSelectedRow: Bool
@@ -607,8 +604,7 @@ private struct SidebarActionIconButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: isPrimaryTone ? 10 : 9, weight: .medium))
+            ProrabIcon(glyph: glyph, size: isPrimaryTone ? 13 : 12)
                 .foregroundStyle(iconColor)
                 .frame(width: 20, height: 18)
                 .contentShape(Rectangle())

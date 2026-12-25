@@ -16,7 +16,7 @@ https://github.com/user-attachments/assets/94d1185f-7ab1-4dbc-908d-3e11bf7c5199
 
 ### Option 1: GitHub Releases (`.dmg` / `.zip`)
 
-1. Download `Prorab-v0.1.0-macos-universal.dmg` (or `.zip`) from **Releases** and drag `Prorab.app` into `/Applications`.
+1. Download `Prorab-v0.1.1-macos-universal.dmg` (or `.zip`) from **Releases** and drag `Prorab.app` into `/Applications`.
 2. Releases are currently **ad-hoc signed** (not notarized with an Apple Developer ID). On first launch, clear the macOS quarantine attribute:
    ```sh
    xattr -dr com.apple.quarantine /Applications/Prorab.app

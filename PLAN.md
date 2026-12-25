@@ -123,7 +123,7 @@ Incremental, always-runnable implementation plan for Prorab (native macOS SwiftU
 - [x] Add native macOS keyboard shortcuts:
   - **Panes & navigation:** `Cmd+W` close focused pane (replaces window close), `Cmd+Option+W` close project panes, `Cmd+Shift+W` close all panes, `Cmd+]` / `Cmd+[` next/previous pane, `Cmd+1`…`Cmd+8` focus pane N, `Cmd+9` focus last pane, `Cmd+E` jump to next error or prompt, `Cmd+B` toggle sidebar.
   - **3-tier process lifecycle:** `Cmd+R` / `Cmd+.` start/restart or stop focused process; `Cmd+Option+R` / `Cmd+Option+.` reload & restart or stop focused project; `Cmd+Shift+R` / `Cmd+Shift+.` start all or stop all projects.
-  - **Terminal & diagnostics:** `Cmd+K` clear terminal (mode-preserving), `Cmd+Up` / `Cmd+Down` scroll to top/bottom, `Cmd+A` / `Cmd+C` / `Cmd+V` select/copy/paste, `Cmd+=` / `Cmd+-` / `Cmd+0` zoom terminal font, `Cmd+Shift+C` copy last error, `Cmd+Option+C` copy log path, `Cmd+O` add Procfile, `Cmd+Z` undo remove project, `Enter` start/restart stopped or exited tab.
+  - **Terminal & diagnostics:** `Cmd+F` / `Cmd+G` / `Cmd+Shift+G` find in scrollback (next/previous), `Cmd+K` clear terminal (mode-preserving), `Cmd+Up` / `Cmd+Down` scroll to top/bottom, `Cmd+A` / `Cmd+C` / `Cmd+V` select/copy/paste, `Cmd+=` / `Cmd+-` / `Cmd+0` zoom terminal font, `Cmd+Shift+C` copy last error, `Cmd+Option+C` copy log path, `Cmd+O` add Procfile, `Cmd+Z` undo remove project, `Enter` start/restart stopped or exited tab.
 
 ### Step 10 — Local Control API (Unix Domain Socket inside `Prorab.app`)
 - [x] Add a lightweight newline-delimited JSON control server in `ProrabCore` listening on a user-only (`0600`) Unix domain socket at `~/Library/Application Support/Prorab/control.sock` (no TCP ports, zero port collisions, automatic stale-socket cleanup on launch and unlink on quit).
@@ -163,7 +163,7 @@ Incremental, always-runnable implementation plan for Prorab (native macOS SwiftU
 - [ ] Run local release verification (`./scripts/release.sh v0.1.0`), commit, and push tag `v0.1.0`.
 
 ### Later (after Step 13)
-- [ ] **Find in terminal scrollback (`Cmd+F`)** — inline non-modal find bar inside the focused pane (next/previous match, highlight matches in CoreText renderer; critical for debugging long Rails/TypeScript output).
+- [x] **Find in terminal scrollback (`Cmd+F`)** — native `libghostty-vt` `GhosttySearch` (`search.h`) with inline non-modal find bar (`Cmd+F` / `Cmd+G` / `Cmd+Shift+G`, `Enter` / `Shift+Enter`, `Esc`), match count, automatic scroll-to-match across scrollback and soft-wrapped lines, and active/inactive match highlights in `TerminalNSView`.
 - [ ] **Configurable starter shell & profile** — choose shell and an optional startup RC script (e.g. `~/.bashrc-foreman`) sourced before launching Procfile commands so version/env managers like `mise` handle Ruby/Node versions and `.env` cleanly without re-implementing `.env` parsing.
 - [ ] **Light/dark appearance & macOS accessibility modes** — respect system dark/light appearance, Increase Contrast, Reduce Motion, and configurable terminal color themes (Boring Tomorrow light default, dark preset, WezTerm/Ghostty theme file import).
 - [ ] **Lightweight runtime info in CLI** — expose process uptime (and optionally RSS memory / listening port) in `prorab status` / `--json`.

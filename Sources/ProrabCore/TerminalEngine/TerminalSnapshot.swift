@@ -95,6 +95,36 @@ public struct TerminalCell: Equatable, Sendable {
     }
 }
 
+/// One contiguous horizontal search highlight span inside the visible terminal viewport.
+public struct TerminalSearchHighlight: Equatable, Sendable {
+    public let row: Int
+    public let startCol: Int
+    public let endCol: Int
+    public let isSelected: Bool
+
+    public init(row: Int, startCol: Int, endCol: Int, isSelected: Bool) {
+        self.row = row
+        self.startCol = startCol
+        self.endCol = endCol
+        self.isSelected = isSelected
+    }
+}
+
+/// Summary of the active terminal search query (count and 0-based selected index, newest to oldest).
+public struct TerminalSearchStatus: Equatable, Sendable {
+    public let query: String
+    public let totalMatches: Int
+    public let selectedIndex: Int?
+
+    public init(query: String, totalMatches: Int, selectedIndex: Int?) {
+        self.query = query
+        self.totalMatches = totalMatches
+        self.selectedIndex = selectedIndex
+    }
+
+    public static let empty = TerminalSearchStatus(query: "", totalMatches: 0, selectedIndex: nil)
+}
+
 /// Immutable frame snapshot produced by `GhosttyTerminalEngine` for lock-free CoreText drawing.
 public struct TerminalSnapshot: Equatable, Sendable {
     public let cols: Int
@@ -109,6 +139,7 @@ public struct TerminalSnapshot: Equatable, Sendable {
     public let totalRows: Int
     public let viewportOffsetFromTop: Int
     public let scrollOffsetFromBottom: Int
+    public let searchHighlights: [TerminalSearchHighlight]
 
     public init(
         cols: Int,
@@ -122,7 +153,8 @@ public struct TerminalSnapshot: Equatable, Sendable {
         grid: [[TerminalCell]],
         totalRows: Int,
         viewportOffsetFromTop: Int,
-        scrollOffsetFromBottom: Int
+        scrollOffsetFromBottom: Int,
+        searchHighlights: [TerminalSearchHighlight] = []
     ) {
         self.cols = cols
         self.rows = rows
@@ -136,5 +168,6 @@ public struct TerminalSnapshot: Equatable, Sendable {
         self.totalRows = totalRows
         self.viewportOffsetFromTop = viewportOffsetFromTop
         self.scrollOffsetFromBottom = scrollOffsetFromBottom
+        self.searchHighlights = searchHighlights
     }
 }

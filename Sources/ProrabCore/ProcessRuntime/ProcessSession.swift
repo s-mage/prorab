@@ -27,6 +27,13 @@ public final class ProcessSession: Identifiable {
     /// Highest-priority active OSC 7501 Program Status record, if the running program reports one.
     public private(set) var programStatus: ProgramStatusRecord?
 
+    /// Inline find-in-scrollback state (`Cmd+F`).
+    public var isSearchVisible = false
+    public private(set) var searchQuery = ""
+    public private(set) var searchTotalMatches = 0
+    public private(set) var searchSelectedIndex: Int?
+    public private(set) var searchFocusTrigger: UInt64 = 0
+
     public var isRunning: Bool {
         status.isRunning
     }
@@ -421,6 +428,58 @@ public final class ProcessSession: Identifiable {
     public func clearTerminal() {
         terminal.clearScreenAndScrollback()
         scrollOffsetFromBottom = 0
+        if isSearchVisible && !searchQuery.isEmpty {
+            applySearchStatus(terminal.searchStatus())
+        }
+    }
+
+    // MARK: - Search (`Cmd+F`)
+
+    public func openSearch() {
+        isSearchVisible = true
+        searchFocusTrigger &+= 1
+        if !searchQuery.isEmpty {
+            applySearchStatus(terminal.setSearchQuery(searchQuery))
+        }
+    }
+
+    public func closeSearch() {
+        isSearchVisible = false
+        searchQuery = ""
+        searchTotalMatches = 0
+        searchSelectedIndex = nil
+        terminal.clearSearch()
+    }
+
+    public func updateSearchQuery(_ query: String) {
+        searchQuery = query
+        applySearchStatus(terminal.setSearchQuery(query))
+        scrollOffsetFromBottom = terminal.scrollOffsetFromBottom()
+    }
+
+    public func findNextMatch() {
+        guard !searchQuery.isEmpty else {
+            openSearch()
+            return
+        }
+        isSearchVisible = true
+        applySearchStatus(terminal.selectNextSearchMatch())
+        scrollOffsetFromBottom = terminal.scrollOffsetFromBottom()
+    }
+
+    public func findPreviousMatch() {
+        guard !searchQuery.isEmpty else {
+            openSearch()
+            return
+        }
+        isSearchVisible = true
+        applySearchStatus(terminal.selectPreviousSearchMatch())
+        scrollOffsetFromBottom = terminal.scrollOffsetFromBottom()
+    }
+
+    private func applySearchStatus(_ status: TerminalSearchStatus) {
+        searchTotalMatches = status.totalMatches
+        searchSelectedIndex = status.selectedIndex
     }
 
     public func setSelection(startCol: Int, startRow: Int, endCol: Int, endRow: Int) {
@@ -439,6 +498,12 @@ public final class ProcessSession: Identifiable {
         let snap = terminal.snapshot()
         if scrollOffsetFromBottom != snap.scrollOffsetFromBottom {
             scrollOffsetFromBottom = snap.scrollOffsetFromBottom
+        }
+        if isSearchVisible && !searchQuery.isEmpty {
+            let status = terminal.searchStatus()
+            if searchTotalMatches != status.totalMatches || searchSelectedIndex != status.selectedIndex {
+                applySearchStatus(status)
+            }
         }
         return snap
     }

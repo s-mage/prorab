@@ -18,6 +18,9 @@ enum ProrabGlyph: Sendable {
     case copyError
     case close
     case plus
+    case search
+    case chevronUp
+    case chevronDown
 
     // Status icons (sharp geometric industrial indicators)
     case statusRunning
@@ -143,6 +146,32 @@ struct ProrabIcon: View {
                 plus.move(to: pt(3.4, 8.0))
                 plus.addLine(to: pt(12.6, 8.0))
                 context.stroke(plus, with: .foreground, style: stroke)
+
+            case .search:
+                // Crisp geometric lens (`7.4 × 7.4`) + sharp 45° handle.
+                let lens = Path(ellipseIn: rect(2.6, 2.6, 7.6, 7.6))
+                context.stroke(lens, with: .foreground, style: stroke)
+
+                var handle = Path()
+                handle.move(to: pt(9.2, 9.2))
+                handle.addLine(to: pt(13.4, 13.4))
+                context.stroke(handle, with: .foreground, style: stroke)
+
+            case .chevronUp:
+                // Sharp 90° mitered up chevron (`^`).
+                var up = Path()
+                up.move(to: pt(3.5, 10.2))
+                up.addLine(to: pt(8.0, 5.7))
+                up.addLine(to: pt(12.5, 10.2))
+                context.stroke(up, with: .foreground, style: stroke)
+
+            case .chevronDown:
+                // Sharp 90° mitered down chevron (`v`).
+                var down = Path()
+                down.move(to: pt(3.5, 5.8))
+                down.addLine(to: pt(8.0, 10.3))
+                down.addLine(to: pt(12.5, 5.8))
+                context.stroke(down, with: .foreground, style: stroke)
 
             // MARK: - Status Icons
 

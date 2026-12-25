@@ -48,6 +48,7 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
     private let renderLock = NSLock()
 
     private let terminal: GhosttyTerminal
+    private let search: GhosttySearch
     private let renderState: GhosttyRenderState
     private let rowIterator: GhosttyRenderStateRowIterator
     private let rowCells: GhosttyRenderStateRowCells
@@ -56,6 +57,7 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
     private let callbackBridge = CallbackBridge()
     private let theme: TerminalTheme
 
+    private var activeSearchQuery: String = ""
     private var updateHandler: (@Sendable () -> Void)?
 
     public init(
@@ -122,7 +124,21 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
             throw GhosttyTerminalError.initializationFailed("ghostty_key_event_new")
         }
 
+        var searchHandle: GhosttySearch?
+        guard ghostty_search_new(nil, &searchHandle, termHandle) == GHOSTTY_SUCCESS,
+              let searchHandle
+        else {
+            ghostty_key_event_free(eventHandle)
+            ghostty_key_encoder_free(encoderHandle)
+            ghostty_render_state_row_cells_free(rowCellsHandle)
+            ghostty_render_state_row_iterator_free(rowIterHandle)
+            ghostty_render_state_free(stateHandle)
+            ghostty_terminal_free(termHandle)
+            throw GhosttyTerminalError.initializationFailed("ghostty_search_new")
+        }
+
         self.terminal = termHandle
+        self.search = searchHandle
         self.renderState = stateHandle
         self.rowIterator = rowIterHandle
         self.rowCells = rowCellsHandle
@@ -143,6 +159,7 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, nil)
+        ghostty_search_free(search)
         ghostty_key_event_free(keyEvent)
         ghostty_key_encoder_free(keyEncoder)
         ghostty_render_state_row_cells_free(rowCells)
@@ -256,6 +273,94 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
     public func clearScreenAndScrollback() {
         // ED 2 (clear screen) + ED 3 (clear scrollback) + CUP (cursor home).
         feed(Data("\u{1B}[2J\u{1B}[3J\u{1B}[H".utf8))
+    }
+
+    // MARK: - Search (libghostty-vt `search.h`)
+
+    /// Updates the search needle across the active screen and scrollback (ASCII case-insensitive),
+    /// runs the search, and selects the newest match if any exist.
+    @discardableResult
+    public func setSearchQuery(_ query: String) -> TerminalSearchStatus {
+        terminalLock.lock()
+        activeSearchQuery = query
+
+        if query.isEmpty {
+            _ = ghostty_search_set(search, GHOSTTY_SEARCH_OPT_NEEDLE, nil)
+            let handler = updateHandler
+            terminalLock.unlock()
+            handler?()
+            return .empty
+        }
+
+        let utf8 = Array(query.utf8)
+        utf8.withUnsafeBufferPointer { buf in
+            var needle = GhosttyString(ptr: buf.baseAddress, len: buf.count)
+            _ = ghostty_search_set(search, GHOSTTY_SEARCH_OPT_NEEDLE, &needle)
+        }
+        _ = ghostty_search_run(search)
+
+        // Select the newest match immediately if nothing is selected yet so the viewport jumps to it.
+        var existingIndex: Int = 0
+        if ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &existingIndex) != GHOSTTY_SUCCESS {
+            _ = ghostty_search_select_next(search)
+        }
+
+        let status = readSearchStatusLocked()
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+        return status
+    }
+
+    /// Selects the next match (moving upward toward older scrollback), wrapping around.
+    @discardableResult
+    public func selectNextSearchMatch() -> TerminalSearchStatus {
+        terminalLock.lock()
+        guard !activeSearchQuery.isEmpty else {
+            terminalLock.unlock()
+            return .empty
+        }
+        _ = ghostty_search_run(search)
+        _ = ghostty_search_select_next(search)
+        let status = readSearchStatusLocked()
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+        return status
+    }
+
+    /// Selects the previous match (moving downward toward newer output), wrapping around.
+    @discardableResult
+    public func selectPreviousSearchMatch() -> TerminalSearchStatus {
+        terminalLock.lock()
+        guard !activeSearchQuery.isEmpty else {
+            terminalLock.unlock()
+            return .empty
+        }
+        _ = ghostty_search_run(search)
+        _ = ghostty_search_select_prev(search)
+        let status = readSearchStatusLocked()
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+        return status
+    }
+
+    /// Clears the active search needle and all highlights.
+    public func clearSearch() {
+        _ = setSearchQuery("")
+    }
+
+    /// Catches the search up with recent terminal output and returns current match counts.
+    public func searchStatus() -> TerminalSearchStatus {
+        terminalLock.lock()
+        defer { terminalLock.unlock() }
+        guard !activeSearchQuery.isEmpty else { return .empty }
+        _ = ghostty_search_run(search)
+        return readSearchStatusLocked()
     }
 
     /// Returns how many rows above the live bottom the viewport is currently scrolled.
@@ -466,10 +571,11 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
         renderLock.lock()
         defer { renderLock.unlock() }
 
-        // Only hold terminalLock for the fast begin_update + scrollbar read.
+        // Only hold terminalLock for the fast begin_update + scrollbar + viewport search highlight read.
         terminalLock.lock()
         _ = ghostty_render_state_begin_update(renderState, terminal)
         let scrollbar = readScrollbarLocked()
+        let searchHighlights = readViewportSearchHighlightsLocked(scrollbar: scrollbar)
         terminalLock.unlock()
 
         _ = ghostty_render_state_end_update(renderState)
@@ -615,7 +721,8 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
             grid: grid,
             totalRows: Int(scrollbar.total),
             viewportOffsetFromTop: Int(scrollbar.offset),
-            scrollOffsetFromBottom: Self.computeScrollOffsetFromBottom(scrollbar)
+            scrollOffsetFromBottom: Self.computeScrollOffsetFromBottom(scrollbar),
+            searchHighlights: searchHighlights
         )
     }
 
@@ -745,6 +852,165 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
         var scrollbar = GhosttyTerminalScrollbar(total: 0, offset: 0, len: 0)
         _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &scrollbar)
         return scrollbar
+    }
+
+    private func readSearchStatusLocked() -> TerminalSearchStatus {
+        guard !activeSearchQuery.isEmpty else { return .empty }
+        var total: Int = 0
+        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total)
+
+        var selected: Int = 0
+        let hasSelected = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &selected) == GHOSTTY_SUCCESS
+        return TerminalSearchStatus(
+            query: activeSearchQuery,
+            totalMatches: max(0, total),
+            selectedIndex: hasSelected ? selected : nil
+        )
+    }
+
+    private func readViewportSearchHighlightsLocked(scrollbar: GhosttyTerminalScrollbar) -> [TerminalSearchHighlight] {
+        guard !activeSearchQuery.isEmpty else { return [] }
+
+        // Keep viewport matches caught up with any recent writes or scrolling.
+        _ = ghostty_search_feed(search)
+
+        var termCols: UInt16 = 0
+        var termRows: UInt16 = 0
+        _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLS, &termCols)
+        _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ROWS, &termRows)
+        let cols = Int(termCols)
+        let rows = Int(termRows)
+        guard cols > 0, rows > 0 else { return [] }
+
+        var probe = GhosttySelectionBuffer(ptr: nil, cap: 0, len: 0)
+        let probeResult = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &probe)
+        if probeResult == GHOSTTY_SUCCESS && probe.len == 0 {
+            return []
+        }
+        guard (probeResult == GHOSTTY_OUT_OF_SPACE || probeResult == GHOSTTY_SUCCESS), probe.len > 0 else {
+            return []
+        }
+
+        var selections = [GhosttySelection](repeating: GhosttySelection(), count: probe.len)
+        var filledLen = 0
+        let fillResult = selections.withUnsafeMutableBufferPointer { buf -> GhosttyResult in
+            var selBuf = GhosttySelectionBuffer(ptr: buf.baseAddress, cap: buf.count, len: 0)
+            let res = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &selBuf)
+            filledLen = selBuf.len
+            return res
+        }
+        guard fillResult == GHOSTTY_SUCCESS, filledLen > 0 else { return [] }
+
+        var selectedSpan: (startRow: Int, startCol: Int, endRow: Int, endCol: Int)?
+        var selectedMatch = GhosttySelection()
+        if ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &selectedMatch) == GHOSTTY_SUCCESS {
+            selectedSpan = resolveViewportSpanLocked(
+                selection: selectedMatch,
+                rows: rows,
+                viewportOffset: Int(scrollbar.offset)
+            )
+        }
+
+        var highlights: [TerminalSearchHighlight] = []
+        highlights.reserveCapacity(filledLen)
+
+        for idx in 0..<min(filledLen, selections.count) {
+            guard let span = resolveViewportSpanLocked(
+                selection: selections[idx],
+                rows: rows,
+                viewportOffset: Int(scrollbar.offset)
+            ) else {
+                continue
+            }
+
+            let isSelected: Bool
+            if let sel = selectedSpan {
+                isSelected = (sel.startRow == span.startRow
+                    && sel.startCol == span.startCol
+                    && sel.endRow == span.endRow
+                    && sel.endCol == span.endCol)
+            } else {
+                isSelected = false
+            }
+
+            let clampedStartRow = max(0, span.startRow)
+            let clampedEndRow = min(rows - 1, span.endRow)
+            guard clampedStartRow <= clampedEndRow else { continue }
+
+            for row in clampedStartRow...clampedEndRow {
+                let cStart = (row == span.startRow) ? max(0, min(cols - 1, span.startCol)) : 0
+                let cEnd = (row == span.endRow) ? max(0, min(cols - 1, span.endCol)) : (cols - 1)
+                if cStart <= cEnd {
+                    highlights.append(
+                        TerminalSearchHighlight(
+                            row: row,
+                            startCol: cStart,
+                            endCol: cEnd,
+                            isSelected: isSelected
+                        )
+                    )
+                }
+            }
+        }
+
+        return highlights
+    }
+
+    private func resolveViewportSpanLocked(
+        selection: GhosttySelection,
+        rows: Int,
+        viewportOffset: Int
+    ) -> (startRow: Int, startCol: Int, endRow: Int, endCol: Int)? {
+        var startRef = selection.start
+        var endRef = selection.end
+        var startPt = GhosttyPointCoordinate(x: 0, y: 0)
+        var endPt = GhosttyPointCoordinate(x: 0, y: 0)
+
+        let startInViewport = ghostty_terminal_point_from_grid_ref(
+            terminal,
+            &startRef,
+            GHOSTTY_POINT_TAG_VIEWPORT,
+            &startPt
+        ) == GHOSTTY_SUCCESS
+        let endInViewport = ghostty_terminal_point_from_grid_ref(
+            terminal,
+            &endRef,
+            GHOSTTY_POINT_TAG_VIEWPORT,
+            &endPt
+        ) == GHOSTTY_SUCCESS
+
+        var r0: Int
+        var c0: Int
+        var r1: Int
+        var c1: Int
+
+        if startInViewport && endInViewport {
+            r0 = Int(startPt.y)
+            c0 = Int(startPt.x)
+            r1 = Int(endPt.y)
+            c1 = Int(endPt.x)
+        } else {
+            // Fall back to screen coordinates for matches straddling the top/bottom viewport edge.
+            guard ghostty_terminal_point_from_grid_ref(terminal, &startRef, GHOSTTY_POINT_TAG_SCREEN, &startPt) == GHOSTTY_SUCCESS,
+                  ghostty_terminal_point_from_grid_ref(terminal, &endRef, GHOSTTY_POINT_TAG_SCREEN, &endPt) == GHOSTTY_SUCCESS
+            else {
+                return nil
+            }
+            r0 = Int(startPt.y) - viewportOffset
+            c0 = Int(startPt.x)
+            r1 = Int(endPt.y) - viewportOffset
+            c1 = Int(endPt.x)
+        }
+
+        if r0 > r1 || (r0 == r1 && c0 > c1) {
+            swap(&r0, &r1)
+            swap(&c0, &c1)
+        }
+
+        if r1 < 0 || r0 >= rows {
+            return nil
+        }
+        return (r0, c0, r1, c1)
     }
 
     private static func computeScrollOffsetFromBottom(_ scrollbar: GhosttyTerminalScrollbar) -> Int {

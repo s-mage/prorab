@@ -86,6 +86,28 @@ struct ProrabApp: App {
                 .disabled(workspace.lastRemovedProject == nil)
             }
 
+            CommandGroup(after: .textEditing) {
+                Divider()
+
+                Button("Find…") {
+                    focusedSession?.openSearch()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(focusedSession == nil)
+
+                Button("Find Next") {
+                    focusedSession?.findNextMatch()
+                }
+                .keyboardShortcut("g", modifiers: .command)
+                .disabled(focusedSession == nil)
+
+                Button("Find Previous") {
+                    focusedSession?.findPreviousMatch()
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(focusedSession == nil)
+            }
+
             // Dedicated Process menu with 3-tier symmetry:
             //   Cmd        -> focused process
             //   Cmd+Option -> focused project

@@ -29,6 +29,7 @@ final class TerminalNSView: NSView {
     private var onDidFocus: (() -> Void)?
     private var onKeyboardFocusChanged: ((Bool) -> Void)?
     private var wasFocusedPane = false
+    private var lastRefocusToken: UInt64 = 0
     private var cachedSnapshot: TerminalSnapshot?
     private var needsSnapshotRefresh = true
     private var redrawScheduled = false
@@ -133,6 +134,7 @@ final class TerminalNSView: NSView {
     func attach(
         session: ProcessSession?,
         isFocusedPane: Bool = true,
+        refocusToken: UInt64 = 0,
         onDidFocus: (() -> Void)? = nil,
         onKeyboardFocusChanged: ((Bool) -> Void)? = nil,
         onRestartRequested: (() -> Void)? = nil
@@ -143,11 +145,15 @@ final class TerminalNSView: NSView {
 
         let sessionChanged = (self.session !== session)
         let becameFocusedPane = isFocusedPane && !wasFocusedPane
+        let explicitRefocus = refocusToken != lastRefocusToken
         wasFocusedPane = isFocusedPane
+        lastRefocusToken = refocusToken
+
+        let searchOpen = session?.isSearchVisible ?? false
 
         if !sessionChanged {
             syncTerminalSize()
-            if becameFocusedPane && window?.firstResponder !== self {
+            if (explicitRefocus || (becameFocusedPane && !searchOpen)) && window?.firstResponder !== self {
                 window?.makeFirstResponder(self)
             }
             return
@@ -167,7 +173,7 @@ final class TerminalNSView: NSView {
             syncTerminalSize()
             self.cachedSnapshot = session.snapshot()
             self.needsSnapshotRefresh = false
-            if isFocusedPane {
+            if isFocusedPane && !searchOpen {
                 window?.makeFirstResponder(self)
             }
         } else {
@@ -501,6 +507,34 @@ final class TerminalNSView: NSView {
                 if isSelected {
                     context.setFillColor(selectionColor)
                     context.fill(rect)
+                }
+            }
+        }
+
+        // 2b. Draw active search match highlights (`Cmd+F`) under text so characters stay sharp.
+        if !snapshot.searchHighlights.isEmpty {
+            let matchFill = CGColor(srgbRed: 246.0 / 255.0, green: 214.0 / 255.0, blue: 118.0 / 255.0, alpha: 0.58)
+            let activeFill = CGColor(srgbRed: 210.0 / 255.0, green: 75.0 / 255.0, blue: 45.0 / 255.0, alpha: 0.24)
+            let activeBorder = CGColor(srgbRed: 210.0 / 255.0, green: 75.0 / 255.0, blue: 45.0 / 255.0, alpha: 0.95)
+
+            for highlight in snapshot.searchHighlights {
+                let rowY = Self.verticalPadding + CGFloat(highlight.row) * cellHeight
+                if rowY + cellHeight < drawRect.minY || rowY > drawRect.maxY {
+                    continue
+                }
+                let spanCols = max(1, highlight.endCol - highlight.startCol + 1)
+                let rect = CGRect(
+                    x: Self.horizontalPadding + CGFloat(highlight.startCol) * cellWidth,
+                    y: rowY,
+                    width: CGFloat(spanCols) * cellWidth,
+                    height: cellHeight
+                )
+                context.setFillColor(highlight.isSelected ? activeFill : matchFill)
+                context.fill(rect)
+                if highlight.isSelected {
+                    context.setStrokeColor(activeBorder)
+                    context.setLineWidth(1.0)
+                    context.stroke(rect.insetBy(dx: 0.5, dy: 0.5))
                 }
             }
         }

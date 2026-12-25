@@ -111,6 +111,7 @@ private struct TerminalPaneView: View {
 
     @State private var copiedFeedback: String?
     @State private var isKeyboardFocused = false
+    @State private var terminalRefocusToken: UInt64 = 0
 
     var body: some View {
         if let details = workspace.details(for: selection) {
@@ -136,11 +137,23 @@ private struct TerminalPaneView: View {
                     Divider()
                 }
 
+                if let session, session.isSearchVisible {
+                    TerminalFindBar(
+                        session: session,
+                        onClose: {
+                            session.closeSearch()
+                            terminalRefocusToken &+= 1
+                        }
+                    )
+                    Divider()
+                }
+
                 if let session {
                     TerminalView(
                         session: session,
                         fontSize: CGFloat(workspace.terminalFontSize),
                         isFocusedPane: isFocused,
+                        refocusToken: terminalRefocusToken,
                         onDidFocus: {
                             if workspace.focusedProcess != selection {
                                 workspace.focusProcess(selection)
@@ -366,6 +379,93 @@ private struct TerminalPaneView: View {
             if copiedFeedback == feedback {
                 copiedFeedback = nil
             }
+        }
+    }
+}
+
+private struct TerminalFindBar: View {
+    var session: ProcessSession
+    let onClose: () -> Void
+
+    @FocusState private var isFieldFocused: Bool
+
+    private var queryBinding: Binding<String> {
+        Binding(
+            get: { session.searchQuery },
+            set: { session.updateSearchQuery($0) }
+        )
+    }
+
+    private var matchCounterText: String {
+        guard !session.searchQuery.isEmpty else { return "" }
+        if session.searchTotalMatches == 0 {
+            return "No matches"
+        }
+        if let index = session.searchSelectedIndex {
+            return "\(index + 1) / \(session.searchTotalMatches)"
+        }
+        return "\(session.searchTotalMatches)"
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProrabIcon(glyph: .search, size: 12)
+                .foregroundStyle(.secondary)
+
+            TextField("Find in output…", text: queryBinding)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12, design: .monospaced))
+                .focused($isFieldFocused)
+                .onSubmit {
+                    if NSEvent.modifierFlags.contains(.shift) {
+                        session.findPreviousMatch()
+                    } else {
+                        session.findNextMatch()
+                    }
+                }
+                .onKeyPress(.escape) {
+                    onClose()
+                    return .handled
+                }
+
+            if !matchCounterText.isEmpty {
+                Text(matchCounterText)
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(session.searchTotalMatches == 0 ? ProrabPalette.vermilion : Color.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            HStack(spacing: 2) {
+                PaneActionButton(
+                    glyph: .chevronUp,
+                    helpText: "Find Next (older match, ⌘G)",
+                    isDisabled: session.searchTotalMatches == 0,
+                    action: { session.findNextMatch() }
+                )
+
+                PaneActionButton(
+                    glyph: .chevronDown,
+                    helpText: "Find Previous (newer match, ⇧⌘G)",
+                    isDisabled: session.searchTotalMatches == 0,
+                    action: { session.findPreviousMatch() }
+                )
+
+                PaneActionButton(
+                    glyph: .close,
+                    helpText: "Close Find (Esc)",
+                    action: onClose
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(Color(nsColor: .textBackgroundColor))
+        .onAppear {
+            isFieldFocused = true
+        }
+        .onChange(of: session.searchFocusTrigger) {
+            isFieldFocused = true
         }
     }
 }

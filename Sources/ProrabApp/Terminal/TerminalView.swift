@@ -8,6 +8,7 @@ struct TerminalView: NSViewRepresentable {
     let session: ProcessSession
     let fontSize: CGFloat
     let isFocusedPane: Bool
+    var refocusToken: UInt64 = 0
     let onDidFocus: () -> Void
     let onKeyboardFocusChanged: (Bool) -> Void
     let onRestartRequested: () -> Void
@@ -17,6 +18,7 @@ struct TerminalView: NSViewRepresentable {
         view.attach(
             session: session,
             isFocusedPane: isFocusedPane,
+            refocusToken: refocusToken,
             onDidFocus: onDidFocus,
             onKeyboardFocusChanged: onKeyboardFocusChanged,
             onRestartRequested: onRestartRequested
@@ -29,6 +31,7 @@ struct TerminalView: NSViewRepresentable {
         nsView.attach(
             session: session,
             isFocusedPane: isFocusedPane,
+            refocusToken: refocusToken,
             onDidFocus: onDidFocus,
             onKeyboardFocusChanged: onKeyboardFocusChanged,
             onRestartRequested: onRestartRequested

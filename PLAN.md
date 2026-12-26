@@ -4,7 +4,7 @@ Prorab is a native macOS Foreman GUI for running and monitoring `Procfile` proje
 
 ## Status
 
-Prorab is at `v0.2.0`. Core process execution, multi-pane interactive terminals, failure detection, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
+Prorab is at `v0.3.0`. Core process execution, multi-pane interactive terminals, failure detection, PTY input-mode detection, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
 
 ## Glossary
 
@@ -28,7 +28,7 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 - [x] Native macOS split-view window with hidden titlebar, unified top bar aligned with traffic lights, and persistent Project list stored as JSON.
 - [x] `Procfile` parser that splits on the first colon, ignores blank lines and comments, preserves entry order, and reports malformed lines without failing the file.
 - [x] Project pre-loading on app launch and on add so Process Tabs appear in the sidebar without auto-starting commands.
-- [x] Interactive terminal emulation via `libghostty-vt` with CoreText rendering, scrollback, text selection, copy and paste, bracketed paste, keyboard encoding, and `DSR` replies.
+- [x] Interactive terminal emulation via `libghostty-vt` with grid-locked CoreText rendering, scrollback, copy-on-select, double-click word and triple-click line selection, copy and paste, bracketed paste, keyboard encoding, and `DSR` replies.
 - [x] Per-process stop and restart with graceful `SIGINT`, `SIGTERM`, and `SIGKILL` escalation across the full process group.
 - [x] Per-project run, stop, and unified reload and restart that re-reads the `Procfile` from disk, stops removed entries, updates changed commands, and starts new entries in fresh shells.
 - [x] Undo support for Project removal.
@@ -38,6 +38,7 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 - [x] Unified status indicators for stopped, stopping, running, build errors, program errors, attention prompts, and exit codes.
 - [x] Structured error and recovery detection for `tsc` and `esbuild` watch modes, plus generic warning heuristics and crash tail capture.
 - [x] `OSC 7501` Program Status support with capability query replies, hierarchical record management, progress percentages, human-attention badges, and acknowledgement on pane focus.
+- [x] Kernel PTY `termios` detection via `ICANON` and `ECHO` flags so paused debuggers, interactive REPLs, and password prompts surface as attention states in the sidebar, `Cmd+E`, and CLI.
 - [x] Bounded ANSI-stripped rolling log files per process with one-click copy for the log path and last error excerpt.
 - [x] Adaptive ephemeral multi-pane grid supporting single click to replace, `Cmd+Click` to append, Project header click to toggle all Project panes, double-click to start all Project processes, and non-destructive pane hiding.
 - [x] Keyboard shortcuts across pane navigation, process and project lifecycle, terminal clearing, font zoom, error jumping via `Cmd+E`, and diagnostics copy.

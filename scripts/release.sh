@@ -11,7 +11,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LATEST_TAG="$(git -C "${ROOT_DIR}" tag --list 'v*' --sort=-v:refname | head -n 1 || true)"
-TAG="${1:-${LATEST_TAG:-v0.2.0}}"
+TAG="${1:-${LATEST_TAG:-v0.3.0}}"
 VERSION="${TAG#v}"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${ROOT_DIR}/build/Prorab.app"

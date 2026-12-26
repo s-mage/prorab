@@ -23,7 +23,7 @@ The Foreman Procfile format is a convention in the Ruby world. It's a list of co
 Prorab is a custom UI over a terminal to manage multiple Procfiles.
 
 * Feels good to use (famous last words). Nothing flickers, hotkeys and clicks do what you mean. Dark mode.
-* Shows status for each process. Understands exit codes, [OSC 7501](https://mitchellh.com/writing/program-status-osc7501), and some heuristics for tools that don't yet support it.
+* Shows status for each process. Understands exit codes, [OSC 7501](https://mitchellh.com/writing/program-status-osc7501), PTY [`ICANON` / `ECHO`](https://man.freebsd.org/cgi/man.cgi?query=termios) flags (detecting paused debuggers, REPLs, and password prompts), and some heuristics for tools that don't yet support it.
 * Debugging conveniences. Open several panes from different projects; put a debugger into the source code and it will stop. Copy on select. Search. Restart a process or a whole project.
 * Exposes itself to LLMs so that you stay the upper part of [the centaur](https://locusmag.com/feature/commentary-cory-doctorow-reverse-centaurs/). LLMs can read the logs and restart processes instead of killing them and re-running them in their own terminal. You can intervene any time. There is a skill to teach them how to use Prorab: `prorab skill --install`.
 

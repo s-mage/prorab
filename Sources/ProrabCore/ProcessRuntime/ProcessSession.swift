@@ -46,6 +46,7 @@ public final class ProcessSession: Identifiable {
     }
 
     private var lifecycle: LifecycleState = .stopped
+    private var ptyInputMode: PtyInputMode = .normal
     private var buildErrorCount = 0
     private var watcherErrorExcerpt: String?
     private var programErrorExcerpt: String?
@@ -216,6 +217,7 @@ public final class ProcessSession: Identifiable {
         generationBox.set(runGeneration)
         let activeGeneration = runGeneration
         stoppedByUser = false
+        ptyInputMode = .normal
         exitCode = nil
         spawnError = nil
         hasWarning = false
@@ -255,6 +257,11 @@ public final class ProcessSession: Identifiable {
                 onExit: { [weak self] code in
                     Task { @MainActor [weak self] in
                         self?.handleProcessExit(code: code, generation: activeGeneration)
+                    }
+                },
+                onInputModeChange: { [weak self] mode in
+                    Task { @MainActor [weak self] in
+                        self?.applyPtyInputMode(mode, generation: activeGeneration)
                     }
                 }
             )
@@ -297,10 +304,12 @@ public final class ProcessSession: Identifiable {
         terminal.setWritePtyHandler(nil)
         if let pty {
             lifecycle = .stopping
+            ptyInputMode = .normal
             recomputeDerivedStatus()
             pty.stop()
         } else {
             lifecycle = .stopped
+            ptyInputMode = .normal
             programStatusStore.reset()
             programStatus = nil
             programErrorExcerpt = nil
@@ -564,6 +573,13 @@ public final class ProcessSession: Identifiable {
         syncProgramStatusSummary()
     }
 
+    private func applyPtyInputMode(_ mode: PtyInputMode, generation: UInt64) {
+        guard generation == runGeneration, lifecycle == .running else { return }
+        guard ptyInputMode != mode else { return }
+        ptyInputMode = mode
+        recomputeDerivedStatus()
+    }
+
     private func syncProgramStatusSummary() {
         let summary = programStatusStore.summaryRecord
         programStatus = summary
@@ -590,6 +606,10 @@ public final class ProcessSession: Identifiable {
                 status = .programError
             } else if buildErrorCount > 0 {
                 status = .buildError(count: buildErrorCount)
+            } else if ptyInputMode == .password {
+                status = .needsAttention(kind: .auth)
+            } else if ptyInputMode == .interactive {
+                status = .needsAttention(kind: .none)
             } else {
                 status = .running
             }
@@ -612,6 +632,7 @@ public final class ProcessSession: Identifiable {
         guard generation == runGeneration else { return }
 
         self.pty = nil
+        self.ptyInputMode = .normal
         self.exitCode = code
 
         if stoppedByUser {

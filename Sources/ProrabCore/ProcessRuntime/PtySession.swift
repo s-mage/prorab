@@ -3,6 +3,16 @@ import Darwin
 import Dispatch
 import Foundation
 
+/// Input mode inferred directly from the kernel PTY's `termios` flags (`ICANON` / `ECHO`).
+/// Normal servers and watchers keep cooked mode (`ICANON=1, ECHO=1`), whereas debuggers
+/// (`rdbg`, `irb`, `pry`, `pdb`), REPLs (`rails console`), and TUIs switch to non-canonical mode
+/// (`ICANON=0`), and password prompts (`sudo`, `ssh`, `read -s`) disable echo (`ECHO=0`).
+public enum PtyInputMode: Equatable, Sendable {
+    case normal
+    case interactive
+    case password
+}
+
 /// Errors thrown when spawning or interacting with a POSIX PTY session.
 public enum PtySessionError: Error, LocalizedError, Sendable {
     case spawnFailed(errno: Int32, shell: String, command: String)
@@ -69,11 +79,17 @@ public final class PtySession: @unchecked Sendable {
     private var masterFd: Int32
     private var readSource: DispatchSourceRead?
     private var processSource: DispatchSourceProcess?
+    private var inputModeTimer: DispatchSourceTimer?
     private var hasExited = false
     private var exitCodeValue: Int32?
 
+    // Accessed strictly on `ioQueue`.
+    private var publishedInputMode: PtyInputMode = .normal
+    private var pendingNonNormalMode: PtyInputMode?
+
     private let onOutput: @Sendable (Data) -> Void
     private let onExit: @Sendable (Int32) -> Void
+    private let onInputModeChange: (@Sendable (PtyInputMode) -> Void)?
 
     public var isRunning: Bool {
         lock.lock()
@@ -106,10 +122,12 @@ public final class PtySession: @unchecked Sendable {
     public init(
         configuration: Configuration,
         onOutput: @escaping @Sendable (Data) -> Void,
-        onExit: @escaping @Sendable (Int32) -> Void
+        onExit: @escaping @Sendable (Int32) -> Void,
+        onInputModeChange: (@Sendable (PtyInputMode) -> Void)? = nil
     ) throws {
         self.onOutput = onOutput
         self.onExit = onExit
+        self.onInputModeChange = onInputModeChange
 
         let env = Self.buildEnvironment(extra: configuration.extraEnvironment)
         let args = [configuration.shell, "-l", "-c", configuration.command]
@@ -148,7 +166,34 @@ public final class PtySession: @unchecked Sendable {
         guard !data.isEmpty else { return }
         writeQueue.async { [weak self] in
             self?.writeSync(data)
+            if self?.onInputModeChange != nil {
+                self?.ioQueue.asyncAfter(deadline: .now() + .milliseconds(40)) { [weak self] in
+                    self?.pollInputMode()
+                }
+            }
         }
+    }
+
+    /// Reads the current PTY slave input mode via `tcgetattr` on the master file descriptor.
+    public func currentInputMode() -> PtyInputMode {
+        lock.lock()
+        let fd = hasExited ? -1 : masterFd
+        lock.unlock()
+        guard fd >= 0 else { return .normal }
+
+        var tio = termios()
+        guard tcgetattr(fd, &tio) == 0 else { return .normal }
+
+        let isCanonical = (tio.c_lflag & tcflag_t(ICANON)) != 0
+        let isEcho = (tio.c_lflag & tcflag_t(ECHO)) != 0
+
+        if !isCanonical {
+            return .interactive
+        }
+        if !isEcho {
+            return .password
+        }
+        return .normal
     }
 
     /// Updates the PTY window size and sends `SIGWINCH` to the foreground process group.
@@ -211,17 +256,56 @@ public final class PtySession: @unchecked Sendable {
             self?.reapIfExited()
         }
 
+        var modeTimer: DispatchSourceTimer?
+        if onInputModeChange != nil {
+            let timer = DispatchSource.makeTimerSource(queue: ioQueue)
+            timer.schedule(
+                deadline: .now() + .milliseconds(150),
+                repeating: .milliseconds(150),
+                leeway: .milliseconds(40)
+            )
+            timer.setEventHandler { [weak self] in
+                self?.pollInputMode()
+            }
+            modeTimer = timer
+        }
+
         lock.lock()
         self.readSource = readSrc
         self.processSource = procSrc
+        self.inputModeTimer = modeTimer
         lock.unlock()
 
         readSrc.resume()
         procSrc.resume()
+        modeTimer?.resume()
 
         // Check immediately in case an ultra-fast command exited before the dispatch source armed.
         ioQueue.async { [weak self] in
             self?.reapIfExited()
+        }
+    }
+
+    private func pollInputMode() {
+        guard let onInputModeChange else { return }
+        let current = currentInputMode()
+        if current == publishedInputMode {
+            pendingNonNormalMode = nil
+            return
+        }
+
+        if current == .normal {
+            // Returning to cooked mode clears immediately with zero latency.
+            pendingNonNormalMode = nil
+            publishedInputMode = .normal
+            onInputModeChange(.normal)
+        } else if pendingNonNormalMode == current {
+            // Confirmed across two consecutive samples (~150 ms) so brief terminal queries never flicker.
+            pendingNonNormalMode = nil
+            publishedInputMode = current
+            onInputModeChange(current)
+        } else {
+            pendingNonNormalMode = current
         }
     }
 
@@ -322,20 +406,25 @@ public final class PtySession: @unchecked Sendable {
         let decoded = Self.decodeWaitStatus(status)
         let shouldNotify: Bool
         let procSrc: DispatchSourceProcess?
+        let modeTimer: DispatchSourceTimer?
 
         lock.lock()
         if hasExited {
             shouldNotify = false
             procSrc = nil
+            modeTimer = nil
         } else {
             hasExited = true
             exitCodeValue = decoded
             shouldNotify = true
             procSrc = processSource
             processSource = nil
+            modeTimer = inputModeTimer
+            inputModeTimer = nil
         }
         lock.unlock()
 
+        modeTimer?.cancel()
         procSrc?.cancel()
         if shouldNotify {
             onExit(decoded)
@@ -354,10 +443,13 @@ public final class PtySession: @unchecked Sendable {
         lock.lock()
         let rSrc = readSource
         let pSrc = processSource
+        let modeTimer = inputModeTimer
         readSource = nil
         processSource = nil
+        inputModeTimer = nil
         lock.unlock()
 
+        modeTimer?.cancel()
         pSrc?.cancel()
         if let rSrc {
             rSrc.cancel()

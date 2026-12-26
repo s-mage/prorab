@@ -81,7 +81,7 @@ struct ProcessDetailView: View {
     @ViewBuilder
     private var emptyState: some View {
         VStack(spacing: 14) {
-            ProrabLogoView(variant: .hero, height: 56)
+            ProrabLogoView(variant: .header, height: 42)
 
             if workspace.projects.isEmpty {
                 Text("Click “Add Procfile…” to register a project.")

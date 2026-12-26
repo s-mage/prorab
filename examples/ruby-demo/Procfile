@@ -1,0 +1,4 @@
+# Demo Procfile with Ruby scripts for testing exits and interactive debugging in Prorab.
+# Add this file via "+ Add Procfile…" (Cmd+O) and run the project.
+job: ruby job.rb
+debug: ruby debug.rb

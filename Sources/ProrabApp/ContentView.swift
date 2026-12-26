@@ -93,7 +93,7 @@ private struct WelcomeEmptyView: View {
             Spacer(minLength: 0)
 
             VStack(spacing: 20) {
-                ProrabLogoView(variant: .hero, height: 76)
+                ProrabLogoView(variant: .header, height: 56)
 
                 VStack(spacing: 8) {
                     Button {

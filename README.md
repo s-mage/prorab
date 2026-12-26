@@ -1,4 +1,4 @@
-<img src="assets/logo.svg" alt="Prorab" width="264">
+<img src="assets/logo-header.svg" alt="Prorab" width="264">
 
 # Prorab
 

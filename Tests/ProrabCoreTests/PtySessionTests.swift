@@ -149,4 +149,70 @@ struct PtySessionTests {
         let alive = kill(grandchildPid, 0)
         #expect(alive != 0 && errno == ESRCH)
     }
+
+    @Test("Detects interactive (~ICANON) and password (~ECHO) PTY input modes and clears on resume")
+    func detectsPtyInputModesAndResume() throws {
+        final class ModeRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var modes: [PtyInputMode] = []
+
+            func append(_ mode: PtyInputMode) {
+                lock.lock()
+                modes.append(mode)
+                lock.unlock()
+            }
+
+            var latest: PtyInputMode {
+                lock.lock()
+                defer { lock.unlock() }
+                return modes.last ?? .normal
+            }
+        }
+
+        let recorder = ModeRecorder()
+        let exited = DispatchSemaphore(value: 0)
+
+        // 1) Switch to raw/interactive mode (~ICANON), wait for a key,
+        // 2) Restore cooked mode with ~ECHO (password prompt), wait for a line,
+        // 3) Restore cooked + ECHO mode and pause briefly so `.normal` is observed before exit.
+        let script = """
+        stty -icanon -echo
+        dd bs=1 count=1 >/dev/null 2>&1
+        stty icanon -echo
+        read pw
+        stty icanon echo
+        sleep 0.4
+        """
+
+        let session = try PtySession(
+            configuration: .init(
+                command: script,
+                workingDirectory: "/tmp",
+                shell: "/bin/sh"
+            ),
+            onOutput: { _ in },
+            onExit: { _ in exited.signal() },
+            onInputModeChange: { mode in
+                recorder.append(mode)
+            }
+        )
+
+        func waitUntil(_ expected: PtyInputMode, timeout: TimeInterval = 3.0) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if recorder.latest == expected { return true }
+                usleep(25_000)
+            }
+            return recorder.latest == expected
+        }
+
+        #expect(waitUntil(.interactive))
+        session.write(Data("x".utf8))
+
+        #expect(waitUntil(.password))
+        session.write(Data("secret\r".utf8))
+
+        #expect(waitUntil(.normal))
+        #expect(exited.wait(timeout: .now() + 5) == .success)
+    }
 }

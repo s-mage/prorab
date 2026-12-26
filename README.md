@@ -1,7 +1,5 @@
 <img src="assets/logo-header.svg" alt="Prorab" width="264">
 
-# Prorab
-
 [Foreman](http://blog.daviddollar.org/2011/05/06/introducing-foreman.html) GUI for 2027. It does what you expect from Foreman and exposes itself to LLMs so that _you_ can still see what's going on in your local system.
 
 Another explanation would be: imagine Docker Compose, but instead of container images there are bash scripts.

@@ -7,10 +7,11 @@ set -euo pipefail
 #   - dist/SHA256SUMS
 #
 # Usage:
-#   ./scripts/release.sh [v0.2.0]
+#   ./scripts/release.sh [vX.Y.Z]
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TAG="${1:-v0.2.0}"
+LATEST_TAG="$(git -C "${ROOT_DIR}" tag --list 'v*' --sort=-v:refname | head -n 1 || true)"
+TAG="${1:-${LATEST_TAG:-v0.2.0}}"
 VERSION="${TAG#v}"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${ROOT_DIR}/build/Prorab.app"

@@ -5,7 +5,9 @@ set -euo pipefail
 # and updates the Casks/prorab.rb file in the Homebrew tap repo.
 #
 # Usage:
-#   ./scripts/publish-release.sh <vX.Y.Z> [--skip-tests] [--skip-tap] [--allow-dirty]
+#   ./scripts/publish-release.sh [vX.Y.Z] [--skip-tests] [--skip-tap] [--allow-dirty]
+#
+# When no tag is passed, uses the latest `v*` git tag (sorted by version).
 #
 # Environment:
 #   HOMEBREW_TAP_REPO  Git URL for your tap repo (default: git@github.com:s-mage/homebrew-tap.git)
@@ -15,18 +17,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GITHUB_REPO="${GITHUB_REPO:-s-mage/prorab}"
 HOMEBREW_TAP_REPO="${HOMEBREW_TAP_REPO:-git@github.com:s-mage/homebrew-tap.git}"
 
-if [[ $# -lt 1 || "${1}" == -* ]]; then
-    echo "Usage: $0 <vX.Y.Z> [--skip-tests] [--skip-tap] [--allow-dirty]" >&2
-    exit 2
+TAG=""
+if [[ $# -gt 0 && "${1}" != -* ]]; then
+    TAG="${1}"
+    shift
 fi
-
-TAG="${1}"
-shift
-if [[ "${TAG}" != v* ]]; then
-    echo "Error: release tag must start with 'v' (e.g. v0.2.0), got '${TAG}'." >&2
-    exit 2
-fi
-VERSION="${TAG#v}"
 
 SKIP_TESTS=0
 SKIP_TAP=0
@@ -36,6 +31,10 @@ for arg in "$@"; do
         --skip-tests) SKIP_TESTS=1 ;;
         --skip-tap) SKIP_TAP=1 ;;
         --allow-dirty) ALLOW_DIRTY=1 ;;
+        -h|--help)
+            echo "Usage: $0 [vX.Y.Z] [--skip-tests] [--skip-tap] [--allow-dirty]"
+            exit 0
+            ;;
         *)
             echo "Unknown option: ${arg}" >&2
             exit 2
@@ -44,6 +43,21 @@ for arg in "$@"; do
 done
 
 cd "${ROOT_DIR}"
+
+if [[ -z "${TAG}" ]]; then
+    TAG="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+    if [[ -z "${TAG}" ]]; then
+        echo "Error: no 'v*' git tags found. Pass an explicit tag (e.g. $0 v0.2.0)." >&2
+        exit 2
+    fi
+    echo "==> Using latest git tag: ${TAG}"
+fi
+
+if [[ "${TAG}" != v* ]]; then
+    echo "Error: release tag must start with 'v' (e.g. v0.2.0), got '${TAG}'." >&2
+    exit 2
+fi
+VERSION="${TAG#v}"
 
 if ! command -v gh >/dev/null 2>&1; then
     echo "Error: GitHub CLI ('gh') is required. Install with: brew install gh" >&2

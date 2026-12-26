@@ -9,9 +9,7 @@ Another explanation would be: imagine Docker Compose, but instead of container i
 *Прораб* (prorab) is Russian for foreman (*производитель работ*, works superintendent).
 
 
-
-https://github.com/user-attachments/assets/94d1185f-7ab1-4dbc-908d-3e11bf7c5199
-
+https://github.com/user-attachments/assets/7b56a79b-3a7a-480d-b8aa-d1cfbec82abb
 
 
 ## Install

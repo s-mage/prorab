@@ -38,9 +38,16 @@ final class TerminalNSView: NSView {
     // Fractional trackpad scroll accumulator so two-finger scrolling feels smooth.
     private var scrollPixelRemainder: CGFloat = 0
 
-    // Click-and-drag selection anchor in viewport cell coordinates.
+    private enum SelectionDragMode {
+        case character
+        case word
+        case line
+    }
+
+    // Click-and-drag selection state in viewport cell coordinates.
     private var selectionAnchor: (col: Int, row: Int)?
-    private var didDragSelection = false
+    private var selectionDragMode: SelectionDragMode = .character
+    private var hasActiveGestureSelection = false
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -101,7 +108,7 @@ final class TerminalNSView: NSView {
             boldItalic: boldItalic,
             ascent: ceil(ascent),
             descent: ceil(descent),
-            cellWidth: max(5, ceil(advance.width)),
+            cellWidth: max(5, advance.width),
             cellHeight: max(10, ceil(ascent + descent + leading + 2))
         )
     }
@@ -162,6 +169,8 @@ final class TerminalNSView: NSView {
         self.session?.setDirtyObserver(nil)
         self.session = session
         self.selectionAnchor = nil
+        self.selectionDragMode = .character
+        self.hasActiveGestureSelection = false
         self.scrollPixelRemainder = 0
 
         if let session {
@@ -258,20 +267,21 @@ final class TerminalNSView: NSView {
             return super.performKeyEquivalent(with: event)
         }
 
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-        // Command shortcuts handled directly by the terminal view.
+        // Command shortcuts handled directly by the terminal view (match both character and
+        // physical ANSI keyCode so non-Latin keyboard layouts like Russian work cleanly too).
         if mods == .command {
-            if chars == "c" {
+            if chars == "c" || event.keyCode == 0x08 {
                 copySelection()
                 return true
             }
-            if chars == "v" {
+            if chars == "v" || event.keyCode == 0x09 {
                 pasteFromClipboard()
                 return true
             }
-            if chars == "a" {
+            if chars == "a" || event.keyCode == 0x00 {
                 selectAllViewport()
                 return true
             }
@@ -357,6 +367,38 @@ final class TerminalNSView: NSView {
         selectAllViewport()
     }
 
+    @objc private func clearTerminalMenuAction(_ sender: Any?) {
+        session?.clearTerminal()
+        markDirty()
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let session else { return nil }
+        let menu = NSMenu()
+
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+        copyItem.target = self
+        copyItem.isEnabled = !(session.selectedText() ?? "").isEmpty
+        menu.addItem(copyItem)
+
+        let pasteItem = NSMenuItem(title: "Paste", action: #selector(paste(_:)), keyEquivalent: "")
+        pasteItem.target = self
+        pasteItem.isEnabled = session.isRunning && !(NSPasteboard.general.string(forType: .string) ?? "").isEmpty
+        menu.addItem(pasteItem)
+
+        let selectAllItem = NSMenuItem(title: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "")
+        selectAllItem.target = self
+        menu.addItem(selectAllItem)
+
+        menu.addItem(.separator())
+
+        let clearItem = NSMenuItem(title: "Clear Terminal", action: #selector(clearTerminalMenuAction(_:)), keyEquivalent: "")
+        clearItem.target = self
+        menu.addItem(clearItem)
+
+        return menu
+    }
+
     private func selectAllViewport() {
         guard let session else { return }
         let snap = cachedSnapshot ?? session.snapshot()
@@ -406,8 +448,19 @@ final class TerminalNSView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         let cell = cellCoordinate(for: point)
         selectionAnchor = cell
-        didDragSelection = false
-        session.clearSelection()
+
+        switch event.clickCount {
+        case 2:
+            selectionDragMode = .word
+            hasActiveGestureSelection = session.selectWord(col: cell.col, row: cell.row)
+        case let count where count >= 3:
+            selectionDragMode = .line
+            hasActiveGestureSelection = session.selectLine(col: cell.col, row: cell.row)
+        default:
+            selectionDragMode = .character
+            hasActiveGestureSelection = false
+            session.clearSelection()
+        }
         markDirty()
     }
 
@@ -415,17 +468,33 @@ final class TerminalNSView: NSView {
         guard let session, let anchor = selectionAnchor else { return }
         let point = convert(event.locationInWindow, from: nil)
         let current = cellCoordinate(for: point)
-        didDragSelection = true
-        session.setSelection(startCol: anchor.col, startRow: anchor.row, endCol: current.col, endRow: current.row)
+
+        switch selectionDragMode {
+        case .character:
+            session.setSelection(startCol: anchor.col, startRow: anchor.row, endCol: current.col, endRow: current.row)
+            hasActiveGestureSelection = true
+        case .word:
+            if session.selectWords(startCol: anchor.col, startRow: anchor.row, endCol: current.col, endRow: current.row) {
+                hasActiveGestureSelection = true
+            }
+        case .line:
+            if session.selectLines(startRow: anchor.row, endRow: current.row) {
+                hasActiveGestureSelection = true
+            }
+        }
         markDirty()
     }
 
     override func mouseUp(with event: NSEvent) {
-        if !didDragSelection {
+        if hasActiveGestureSelection {
+            // Copy-on-select: immediately copy completed drag, word, or line selection to clipboard.
+            copySelection()
+        } else {
             session?.clearSelection()
         }
         selectionAnchor = nil
-        didDragSelection = false
+        selectionDragMode = .character
+        hasActiveGestureSelection = false
     }
 
     private func cellCoordinate(for viewPoint: NSPoint) -> (col: Int, row: Int) {
@@ -698,15 +767,30 @@ final class TerminalNSView: NSView {
         let alpha: CGFloat = style.isFaint ? 0.6 : 1.0
         let fgColor = Self.cgColor(style.foreground, alpha: alpha)
 
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor(cgColor: fgColor) ?? NSColor.white
-        ]
-        let attrString = NSAttributedString(string: text, attributes: attributes)
-        let line = CTLineCreateWithAttributedString(attrString)
+        // Fast, grid-locked path for single-width ASCII runs: place every glyph on its exact
+        // `col * cellWidth` coordinate so selection, color changes, and cursor overlays never shift text.
+        if cellSpan == text.utf8.count, drawAsciiRunLockedToGrid(
+            text,
+            font: font as CTFont,
+            fgColor: fgColor,
+            x: x,
+            baselineY: baselineY,
+            in: context
+        ) {
+            // Drawn directly via CTFontDrawGlyphs on exact cell grid.
+        } else {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor(cgColor: fgColor) ?? NSColor.white,
+                .ligature: 0
+            ]
+            let attrString = NSAttributedString(string: text, attributes: attributes)
+            let line = CTLineCreateWithAttributedString(attrString)
 
-        context.textPosition = CGPoint(x: x, y: baselineY)
-        CTLineDraw(line, context)
+            context.textMatrix = CGAffineTransform(scaleX: 1.0, y: -1.0)
+            context.textPosition = CGPoint(x: x, y: baselineY)
+            CTLineDraw(line, context)
+        }
 
         let spanWidth = CGFloat(cellSpan) * cellWidth
         if style.isUnderline {
@@ -717,6 +801,41 @@ final class TerminalNSView: NSView {
             context.setFillColor(fgColor)
             context.fill(CGRect(x: x, y: rowY + cellHeight * 0.5, width: spanWidth, height: 1))
         }
+    }
+
+    private func drawAsciiRunLockedToGrid(
+        _ text: String,
+        font: CTFont,
+        fgColor: CGColor,
+        x: CGFloat,
+        baselineY: CGFloat,
+        in context: CGContext
+    ) -> Bool {
+        let utf8 = text.utf8
+        let count = utf8.count
+        guard count > 0 else { return true }
+
+        var chars = [UniChar]()
+        chars.reserveCapacity(count)
+        for byte in utf8 {
+            guard byte >= 0x20 && byte <= 0x7E else { return false }
+            chars.append(UniChar(byte))
+        }
+
+        var glyphs = [CGGlyph](repeating: 0, count: count)
+        guard CTFontGetGlyphsForCharacters(font, chars, &glyphs, count) else {
+            return false
+        }
+
+        var positions = [CGPoint](repeating: .zero, count: count)
+        for i in 0..<count {
+            positions[i] = CGPoint(x: CGFloat(i) * cellWidth, y: 0)
+        }
+
+        context.setFillColor(fgColor)
+        context.textMatrix = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: x, ty: baselineY)
+        CTFontDrawGlyphs(font, glyphs, positions, count, context)
+        return true
     }
 
     private func drawCursor(_ cursor: TerminalCursor, in context: CGContext) {
@@ -768,5 +887,20 @@ final class TerminalNSView: NSView {
             blue: CGFloat(rgb.b) / 255.0,
             alpha: alpha
         )
+    }
+}
+
+extension TerminalNSView: NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(copy(_:)):
+            return !(session?.selectedText() ?? "").isEmpty
+        case #selector(paste(_:)):
+            return session?.isRunning == true && !(NSPasteboard.general.string(forType: .string) ?? "").isEmpty
+        case #selector(selectAll(_:)), #selector(clearTerminalMenuAction(_:)):
+            return session != nil
+        default:
+            return true
+        }
     }
 }

@@ -1,13 +1,10 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0)'
+        description: 'Release tag (e.g. v0.2.0)'
         required: true
 
 permissions:
@@ -16,7 +13,7 @@ permissions:
 jobs:
   release-macos:
     name: Build & Publish macOS Universal Release
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
       - name: Checkout

@@ -56,6 +56,58 @@ struct GhosttyTerminalTests {
         let copied = engine.selectedText()
         #expect(copied?.hasPrefix("line-") == true)
 
+        // Reverse drag (right-to-left) must also copy cleanly
+        engine.setSelection(startCol: 6, startRow: 0, endCol: 0, endRow: 0)
+        let copiedReverse = engine.selectedText()
+        #expect(copiedReverse == copied)
+
+        // Selection copy after snapshot() and after new output
+        _ = engine.snapshot()
+        #expect(engine.selectedText() == copied)
+        engine.feed(Data("line-21\r\n".utf8))
+        #expect(engine.selectedText() == copied)
+
+        // Mid-line colored 2-char selection (like selecting "ma" in "::SchemaMigration" or ".0" in "0.0.0.0:3000")
+        let engine2 = try GhosttyTerminalEngine(cols: 80, rows: 10)
+        engine2.feed(Data("* Listening on http://0.0.0.0:3000\r\n\u{1B}[36mActiveRecord::SchemaMigration\u{1B}[0m\r\n".utf8))
+        engine2.setSelection(startCol: 27, startRow: 0, endCol: 28, endRow: 0)
+        #expect(engine2.selectedText() == ".0")
+        engine2.setSelection(startCol: 18, startRow: 1, endCol: 19, endRow: 1)
+        #expect(engine2.selectedText() == "ma")
+        // Reverse 2-char selection
+        engine2.setSelection(startCol: 19, startRow: 1, endCol: 18, endRow: 1)
+        #expect(engine2.selectedText() == "ma")
+        // Scrolled-up selection in scrollback
+        let engine3 = try GhosttyTerminalEngine(cols: 40, rows: 4)
+        for i in 1...15 {
+            engine3.feed(Data("entry-\(String(format: "%02d", i)): SchemaMigration\r\n".utf8))
+        }
+        engine3.scroll(deltaRows: -6)
+        engine3.setSelection(startCol: 10, startRow: 1, endCol: 15, endRow: 1)
+        #expect(engine3.selectedText() == "Schema")
+
+        // Double-click word selection, double-click drag across words, and triple-click line selection
+        let engine4 = try GhosttyTerminalEngine(cols: 60, rows: 6)
+        engine4.feed(Data("* Listening on http://0.0.0.0:3000\r\nUse Ctrl-C to stop\r\n".utf8))
+        #expect(engine4.selectWord(col: 4, row: 0) == true)
+        #expect(engine4.selectedText() == "Listening")
+
+        // Double-click drag forward across words ("Listening on")
+        #expect(engine4.selectWords(startCol: 4, startRow: 0, endCol: 13, endRow: 0) == true)
+        #expect(engine4.selectedText() == "Listening on")
+
+        // Double-click drag backward across words ("Listening on")
+        #expect(engine4.selectWords(startCol: 13, startRow: 0, endCol: 4, endRow: 0) == true)
+        #expect(engine4.selectedText() == "Listening on")
+
+        // Triple-click line selection
+        #expect(engine4.selectLine(col: 4, row: 0) == true)
+        #expect(engine4.selectedText() == "* Listening on http://0.0.0.0:3000")
+
+        // Triple-click multi-line drag
+        #expect(engine4.selectLines(startRow: 0, endRow: 1) == true)
+        #expect(engine4.selectedText() == "* Listening on http://0.0.0.0:3000\nUse Ctrl-C to stop")
+
         engine.clearSelection()
         #expect(engine.selectedText() == nil)
     }

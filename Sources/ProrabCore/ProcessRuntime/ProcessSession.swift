@@ -492,6 +492,26 @@ public final class ProcessSession: Identifiable {
         terminal.setSelection(startCol: startCol, startRow: startRow, endCol: endCol, endRow: endRow)
     }
 
+    @discardableResult
+    public func selectWord(col: Int, row: Int) -> Bool {
+        terminal.selectWord(col: col, row: row)
+    }
+
+    @discardableResult
+    public func selectWords(startCol: Int, startRow: Int, endCol: Int, endRow: Int) -> Bool {
+        terminal.selectWords(startCol: startCol, startRow: startRow, endCol: endCol, endRow: endRow)
+    }
+
+    @discardableResult
+    public func selectLine(col: Int, row: Int) -> Bool {
+        terminal.selectLine(col: col, row: row)
+    }
+
+    @discardableResult
+    public func selectLines(startRow: Int, endRow: Int) -> Bool {
+        terminal.selectLines(startRow: startRow, endRow: endRow)
+    }
+
     public func clearSelection() {
         terminal.clearSelection()
     }

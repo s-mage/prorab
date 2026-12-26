@@ -452,6 +452,214 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
         terminalLock.lock()
     }
 
+    /// Selects the word under the 0-based viewport cell using Ghostty's default word-boundary rules.
+    @discardableResult
+    public func selectWord(col: Int, row: Int) -> Bool {
+        terminalLock.lock()
+        var point = GhosttyPoint()
+        point.tag = GHOSTTY_POINT_TAG_VIEWPORT
+        point.value.coordinate = GhosttyPointCoordinate(
+            x: UInt16(max(0, col)),
+            y: UInt32(max(0, row))
+        )
+
+        var ref = GhosttyGridRef()
+        guard ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS else {
+            terminalLock.unlock()
+            return false
+        }
+
+        var options = GhosttyTerminalSelectWordOptions()
+        options.size = MemoryLayout<GhosttyTerminalSelectWordOptions>.size
+        options.ref = ref
+        options.boundary_codepoints = nil
+        options.boundary_codepoints_len = 0
+
+        var selection = GhosttySelection()
+        guard ghostty_terminal_select_word(terminal, &options, &selection) == GHOSTTY_SUCCESS else {
+            terminalLock.unlock()
+            return false
+        }
+
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection)
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+        return true
+    }
+
+    /// Expands a double-click word selection across a drag range (in either direction).
+    @discardableResult
+    public func selectWords(startCol: Int, startRow: Int, endCol: Int, endRow: Int) -> Bool {
+        terminalLock.lock()
+        var startPoint = GhosttyPoint()
+        startPoint.tag = GHOSTTY_POINT_TAG_VIEWPORT
+        startPoint.value.coordinate = GhosttyPointCoordinate(
+            x: UInt16(max(0, startCol)),
+            y: UInt32(max(0, startRow))
+        )
+
+        var endPoint = GhosttyPoint()
+        endPoint.tag = GHOSTTY_POINT_TAG_VIEWPORT
+        endPoint.value.coordinate = GhosttyPointCoordinate(
+            x: UInt16(max(0, endCol)),
+            y: UInt32(max(0, endRow))
+        )
+
+        var startRef = GhosttyGridRef()
+        var endRef = GhosttyGridRef()
+        guard ghostty_terminal_grid_ref(terminal, startPoint, &startRef) == GHOSTTY_SUCCESS,
+              ghostty_terminal_grid_ref(terminal, endPoint, &endRef) == GHOSTTY_SUCCESS
+        else {
+            terminalLock.unlock()
+            return false
+        }
+
+        var forwardOpts = GhosttyTerminalSelectWordBetweenOptions()
+        forwardOpts.size = MemoryLayout<GhosttyTerminalSelectWordBetweenOptions>.size
+        forwardOpts.start = startRef
+        forwardOpts.end = endRef
+        forwardOpts.boundary_codepoints = nil
+        forwardOpts.boundary_codepoints_len = 0
+
+        var reverseOpts = GhosttyTerminalSelectWordBetweenOptions()
+        reverseOpts.size = MemoryLayout<GhosttyTerminalSelectWordBetweenOptions>.size
+        reverseOpts.start = endRef
+        reverseOpts.end = startRef
+        reverseOpts.boundary_codepoints = nil
+        reverseOpts.boundary_codepoints_len = 0
+
+        var firstWord = GhosttySelection()
+        var secondWord = GhosttySelection()
+        guard ghostty_terminal_select_word_between(terminal, &forwardOpts, &firstWord) == GHOSTTY_SUCCESS,
+              ghostty_terminal_select_word_between(terminal, &reverseOpts, &secondWord) == GHOSTTY_SUCCESS
+        else {
+            terminalLock.unlock()
+            return false
+        }
+
+        // Order endpoints so forward and backward double-click drags both cover the full outer bounds.
+        let isBackward = (endRow < startRow) || (endRow == startRow && endCol < startCol)
+        var combined = GhosttySelection()
+        combined.rectangle = false
+        if isBackward {
+            combined.start = secondWord.start
+            combined.end = firstWord.end
+        } else {
+            combined.start = firstWord.start
+            combined.end = secondWord.end
+        }
+
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &combined)
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+        return true
+    }
+
+    /// Selects the entire logical line (including soft-wrapped rows) at the 0-based viewport cell.
+    @discardableResult
+    public func selectLine(col: Int, row: Int) -> Bool {
+        terminalLock.lock()
+        var point = GhosttyPoint()
+        point.tag = GHOSTTY_POINT_TAG_VIEWPORT
+        point.value.coordinate = GhosttyPointCoordinate(
+            x: UInt16(max(0, col)),
+            y: UInt32(max(0, row))
+        )
+
+        var ref = GhosttyGridRef()
+        guard ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS else {
+            terminalLock.unlock()
+            return false
+        }
+
+        var options = GhosttyTerminalSelectLineOptions()
+        options.size = MemoryLayout<GhosttyTerminalSelectLineOptions>.size
+        options.ref = ref
+        options.whitespace = nil
+        options.whitespace_len = 0
+        options.semantic_prompt_boundary = false
+
+        var selection = GhosttySelection()
+        guard ghostty_terminal_select_line(terminal, &options, &selection) == GHOSTTY_SUCCESS else {
+            terminalLock.unlock()
+            return false
+        }
+
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection)
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+        return true
+    }
+
+    /// Selects full logical lines spanning from `startRow` through `endRow` (0-based viewport rows).
+    @discardableResult
+    public func selectLines(startRow: Int, endRow: Int) -> Bool {
+        let minRow = max(0, min(startRow, endRow))
+        let maxRow = max(0, max(startRow, endRow))
+        if minRow == maxRow {
+            return selectLine(col: 0, row: minRow)
+        }
+
+        terminalLock.lock()
+        var topPoint = GhosttyPoint()
+        topPoint.tag = GHOSTTY_POINT_TAG_VIEWPORT
+        topPoint.value.coordinate = GhosttyPointCoordinate(x: 0, y: UInt32(minRow))
+
+        var bottomPoint = GhosttyPoint()
+        bottomPoint.tag = GHOSTTY_POINT_TAG_VIEWPORT
+        bottomPoint.value.coordinate = GhosttyPointCoordinate(x: 0, y: UInt32(maxRow))
+
+        var topRef = GhosttyGridRef()
+        var bottomRef = GhosttyGridRef()
+        guard ghostty_terminal_grid_ref(terminal, topPoint, &topRef) == GHOSTTY_SUCCESS,
+              ghostty_terminal_grid_ref(terminal, bottomPoint, &bottomRef) == GHOSTTY_SUCCESS
+        else {
+            terminalLock.unlock()
+            return false
+        }
+
+        var topOpts = GhosttyTerminalSelectLineOptions()
+        topOpts.size = MemoryLayout<GhosttyTerminalSelectLineOptions>.size
+        topOpts.ref = topRef
+        topOpts.whitespace = nil
+        topOpts.whitespace_len = 0
+        topOpts.semantic_prompt_boundary = false
+
+        var bottomOpts = GhosttyTerminalSelectLineOptions()
+        bottomOpts.size = MemoryLayout<GhosttyTerminalSelectLineOptions>.size
+        bottomOpts.ref = bottomRef
+        bottomOpts.whitespace = nil
+        bottomOpts.whitespace_len = 0
+        bottomOpts.semantic_prompt_boundary = false
+
+        var topSel = GhosttySelection()
+        var bottomSel = GhosttySelection()
+        guard ghostty_terminal_select_line(terminal, &topOpts, &topSel) == GHOSTTY_SUCCESS,
+              ghostty_terminal_select_line(terminal, &bottomOpts, &bottomSel) == GHOSTTY_SUCCESS
+        else {
+            terminalLock.unlock()
+            return false
+        }
+
+        var combined = GhosttySelection()
+        combined.rectangle = false
+        combined.start = topSel.start
+        combined.end = bottomSel.end
+
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &combined)
+        let handler = updateHandler
+        terminalLock.unlock()
+
+        handler?()
+        return true
+    }
+
     public func clearSelection() {
         terminalLock.lock()
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, nil)

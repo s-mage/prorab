@@ -93,6 +93,55 @@ struct ProrabApp: App {
                 .disabled(workspace.lastRemovedProject == nil)
             }
 
+            CommandGroup(replacing: .pasteboard) {
+                Button("Cut") {
+                    NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil)
+                }
+                .keyboardShortcut("x", modifiers: .command)
+
+                Button("Copy") {
+                    if let terminalView = NSApp.keyWindow?.firstResponder as? TerminalNSView {
+                        terminalView.copy(nil)
+                    } else if let textView = NSApp.keyWindow?.firstResponder as? NSTextView {
+                        textView.copy(nil)
+                    } else if !NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil),
+                              let text = focusedSession?.selectedText(),
+                              !text.isEmpty
+                    {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    }
+                }
+                .keyboardShortcut("c", modifiers: .command)
+
+                Button("Paste") {
+                    if let terminalView = NSApp.keyWindow?.firstResponder as? TerminalNSView {
+                        terminalView.paste(nil)
+                    } else if let textView = NSApp.keyWindow?.firstResponder as? NSTextView {
+                        textView.paste(nil)
+                    } else if !NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil),
+                              let session = focusedSession,
+                              session.isRunning,
+                              let text = NSPasteboard.general.string(forType: .string),
+                              !text.isEmpty
+                    {
+                        session.sendPaste(text)
+                    }
+                }
+                .keyboardShortcut("v", modifiers: .command)
+
+                Button("Select All") {
+                    if let terminalView = NSApp.keyWindow?.firstResponder as? TerminalNSView {
+                        terminalView.selectAll(nil)
+                    } else if let textView = NSApp.keyWindow?.firstResponder as? NSTextView {
+                        textView.selectAll(nil)
+                    } else {
+                        NSApp.sendAction(#selector(NSResponder.selectAll(_:)), to: nil, from: nil)
+                    }
+                }
+                .keyboardShortcut("a", modifiers: .command)
+            }
+
             CommandGroup(after: .textEditing) {
                 Divider()
 

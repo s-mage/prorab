@@ -23,9 +23,43 @@ public final class ProcessSession: Identifiable {
     public private(set) var spawnError: String?
     public private(set) var scrollOffsetFromBottom = 0
     public private(set) var hasWarning = false
+    public private(set) var isBuilding = false
+    public private(set) var hasReportedReady = false
+    public private(set) var startedAt: Date?
+    public private(set) var detectedPorts: [Int] = []
     public private(set) var lastErrorExcerpt: String?
     /// Highest-priority active OSC 7501 Program Status record, if the running program reports one.
     public private(set) var programStatus: ProgramStatusRecord?
+
+    /// Process group leader PID while running (or stopping), nil when stopped/exited.
+    public var pid: pid_t? {
+        isRunning ? pty?.pid : nil
+    }
+
+    /// Elapsed uptime in whole seconds since the current run started, nil when not running.
+    public var uptimeSeconds: Int? {
+        guard isRunning, let startedAt else { return nil }
+        return max(0, Int(Date().timeIntervalSince(startedAt)))
+    }
+
+    /// Unique sorted TCP ports currently bound in `LISTEN` state by this process tree.
+    public func listeningPorts() -> [Int] {
+        guard isRunning, let pty else { return [] }
+        let ports = pty.listeningPorts()
+        if ports != detectedPorts {
+            detectedPorts = ports
+        }
+        return ports
+    }
+
+    /// True once a running process has bound a listening port or emitted a readiness signal
+    /// and is not actively compiling.
+    public func isReady(listeningPorts: [Int]? = nil) -> Bool {
+        guard isRunning, !isBuilding else { return false }
+        if hasReportedReady { return true }
+        let ports = listeningPorts ?? self.listeningPorts()
+        return !ports.isEmpty
+    }
 
     /// Inline find-in-scrollback state (`Cmd+F`).
     public var isSearchVisible = false
@@ -221,6 +255,10 @@ public final class ProcessSession: Identifiable {
         exitCode = nil
         spawnError = nil
         hasWarning = false
+        isBuilding = false
+        hasReportedReady = false
+        startedAt = nil
+        detectedPorts = []
         buildErrorCount = 0
         watcherErrorExcerpt = nil
         programErrorExcerpt = nil
@@ -263,10 +301,16 @@ public final class ProcessSession: Identifiable {
                     Task { @MainActor [weak self] in
                         self?.applyPtyInputMode(mode, generation: activeGeneration)
                     }
+                },
+                onListeningPortsChange: { [weak self] ports in
+                    Task { @MainActor [weak self] in
+                        self?.applyDetectedPorts(ports, generation: activeGeneration)
+                    }
                 }
             )
 
             self.pty = session
+            self.startedAt = Date()
             self.lifecycle = .running
             recomputeDerivedStatus()
 
@@ -309,6 +353,10 @@ public final class ProcessSession: Identifiable {
             pty.stop()
         } else {
             lifecycle = .stopped
+            startedAt = nil
+            detectedPorts = []
+            isBuilding = false
+            hasReportedReady = false
             ptyInputMode = .normal
             programStatusStore.reset()
             programStatus = nil
@@ -326,6 +374,10 @@ public final class ProcessSession: Identifiable {
             self.pty = nil
         }
         lifecycle = .stopped
+        startedAt = nil
+        detectedPorts = []
+        isBuilding = false
+        hasReportedReady = false
         programStatusStore.reset()
         programStatus = nil
         programErrorExcerpt = nil
@@ -549,6 +601,8 @@ public final class ProcessSession: Identifiable {
         guard generation == runGeneration, lifecycle == .running else { return }
 
         hasWarning = update.hasWarning
+        isBuilding = update.isBuilding
+        hasReportedReady = update.hasReportedReady
         if let excerpt = update.lastErrorExcerpt {
             watcherErrorExcerpt = excerpt
         } else if update.buildErrorCount == 0 {
@@ -578,6 +632,12 @@ public final class ProcessSession: Identifiable {
         guard ptyInputMode != mode else { return }
         ptyInputMode = mode
         recomputeDerivedStatus()
+    }
+
+    private func applyDetectedPorts(_ ports: [Int], generation: UInt64) {
+        guard generation == runGeneration, lifecycle == .running else { return }
+        guard detectedPorts != ports else { return }
+        detectedPorts = ports
     }
 
     private func syncProgramStatusSummary() {
@@ -632,6 +692,10 @@ public final class ProcessSession: Identifiable {
         guard generation == runGeneration else { return }
 
         self.pty = nil
+        self.startedAt = nil
+        self.detectedPorts = []
+        self.isBuilding = false
+        self.hasReportedReady = false
         self.ptyInputMode = .normal
         self.exitCode = code
 

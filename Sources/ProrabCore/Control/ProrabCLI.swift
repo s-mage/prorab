@@ -20,27 +20,28 @@ public enum ProrabCLIRunner {
     Usage: prorab <command> [options]
 
     Commands:
-      status [process]                  Show process statuses (auto-matches current directory)
-      check [process]                   Exit 0 if healthy, 1 if any error/crash/attention prompt
-      logs <process>                    Tail ANSI-stripped process logs or last error
-      start [process | procfile-path]   Start process/project, or register & run a Procfile path
-      stop [process]                    Stop process or project
-      restart [process | procfile-path] Restart process/project, or register & restart a Procfile path
-      reload                            Re-read Procfile from disk and restart project
-      skill [--install [dir]]           Print or install the portable agent SKILL.md
-      help                              Show this help
+      status [process...]                 Show process statuses (PID, ports, uptime; auto-matches cwd)
+      check [process...]                  Exit 0 if healthy, 1 if any error/crash/attention prompt
+      logs [process...]                   Tail ANSI-stripped process logs or errors (`logs --errors` for all)
+      start [process... | procfile-path]  Start process(es)/project, or register & run a Procfile path
+      stop [process...]                   Stop process(es) or project
+      restart [process... | procfile-path] Restart process(es)/project, or register & restart a Procfile path
+      reload                              Re-read Procfile from disk and restart project
+      skill [--install [dir]]             Print or install the portable agent SKILL.md
+      help                                Show this help
 
     Common options:
-      -p, --project <name|path>         Target a specific project (defaults to matching cwd)
-      -a, --all                         Target all registered projects
-      --json                            Emit machine-readable JSON
-      --socket <path>                   Override control socket path (or PRORAB_SOCKET env var)
+      -p, --project <name|path>           Target a specific project (defaults to matching cwd)
+      -a, --all                           Target all registered projects
+      --json                              Emit machine-readable JSON
+      --socket <path>                     Override control socket path (or PRORAB_SOCKET env var;
+                                          default: ~/Library/Application Support/Prorab/control.sock)
 
     Command options:
-      --wait <duration>                 Wait up to N seconds (e.g. 5, 5s, 500ms) for state to settle
-      -n, --lines <count>               Number of log lines to show (default: 80)
-      --errors                          Show only the captured last error excerpt (logs)
-      --path                            Print only the log file path (logs)
+      --wait <duration>                   Wait up to N seconds (e.g. 5, 5s, 500ms); returns early on readiness
+      -n, --lines <count>                 Number of log lines to show (default: 80)
+      --errors                            Show captured error excerpt(s); omit process name for all errors
+      --path                              Print only the log file path(s) (logs)
 
     Exit codes:
       0  Success (and healthy for `check`)
@@ -138,6 +139,9 @@ public enum ProrabCLIRunner {
             }
 
         case .logs:
+            if let multiLogs = response.processLogs {
+                return formatMultiLogs(multiLogs, pathOnly: parsed.pathOnly, errorsOnly: parsed.request.errorsOnly)
+            }
             guard let logs = response.logs else {
                 return CLIResult(exitCode: 0)
             }
@@ -311,36 +315,41 @@ public enum ProrabCLIRunner {
             index += 1
         }
 
-        if positionals.count > 1 {
-            throw ParseError(message: "Unexpected extra argument '\(positionals[1])'.")
-        }
-
-        var processName: String?
+        var processNames: [String] = []
         var procfilePath: String?
 
-        if let target = positionals.first {
+        if !positionals.isEmpty {
             switch method {
             case .start, .restart:
-                if looksLikeProcfilePath(target, cwd: cwd) {
-                    procfilePath = target
+                if positionals.count == 1 && looksLikeProcfilePath(positionals[0], cwd: cwd) {
+                    procfilePath = positionals[0]
+                } else if positionals.count > 1 && positionals.contains(where: { looksLikeProcfilePath($0, cwd: cwd) }) {
+                    throw ParseError(message: "Cannot combine a Procfile path with multiple process names.")
                 } else {
-                    processName = target
+                    processNames = deduplicatePreservingOrder(positionals)
                 }
             case .reload:
                 throw ParseError(message: "`reload` does not take a positional argument; use --project or --all.")
             case .status, .check, .logs, .stop:
-                processName = target
+                processNames = deduplicatePreservingOrder(positionals)
             }
         }
 
-        if method == .logs && (processName == nil || processName?.isEmpty == true) {
-            throw ParseError(message: "`logs` requires a process name (e.g. `prorab logs web`).")
+        if method == .logs {
+            if processNames.isEmpty && pathOnly {
+                throw ParseError(message: "`logs --path` requires a process name (e.g. `prorab logs web --path`).")
+            }
+            if processNames.isEmpty && !errorsOnly {
+                throw ParseError(message: "`logs` requires a process name (e.g. `prorab logs web`), or pass `--errors` to inspect errors across all processes.")
+            }
         }
 
         let socketURL: URL
         if let socketOverride, !socketOverride.isEmpty {
             socketURL = URL(fileURLWithPath: NSString(string: socketOverride).expandingTildeInPath)
-        } else if let envSocket = environment["PRORAB_SOCKET"], !envSocket.isEmpty {
+        } else if let envSocket = environment[ControlSocketPath.envVarName]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !envSocket.isEmpty
+        {
             socketURL = URL(fileURLWithPath: NSString(string: envSocket).expandingTildeInPath)
         } else {
             socketURL = defaultSocketURL
@@ -350,7 +359,8 @@ public enum ProrabCLIRunner {
             method: method,
             cwd: cwd,
             project: project,
-            process: processName,
+            process: processNames.count == 1 ? processNames[0] : nil,
+            processes: processNames.isEmpty ? nil : processNames,
             procfilePath: procfilePath,
             all: all,
             lines: lines,
@@ -399,6 +409,16 @@ public enum ProrabCLIRunner {
         return FileManager.default.fileExists(atPath: candidate, isDirectory: &isDir) && !isDir.boolValue
     }
 
+    private static func deduplicatePreservingOrder(_ items: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for item in items where !seen.contains(item) {
+            seen.insert(item)
+            result.append(item)
+        }
+        return result
+    }
+
     // MARK: - Formatting
 
     private static func formatStatus(_ payload: StatusPayload, verboseErrors: Bool) -> String {
@@ -425,17 +445,33 @@ public enum ProrabCLIRunner {
                 let stateLabel = compactStateLabel(for: proc)
                 let paddedState = stateLabel.padding(toLength: 12, withPad: " ", startingAt: 0)
 
+                var trailingParts: [String] = []
+                if proc.isRunning {
+                    if let pid = proc.pid {
+                        trailingParts.append("pid=\(pid)")
+                    }
+                    if let ports = proc.listeningPorts, !ports.isEmpty {
+                        trailingParts.append(ports.map { ":\($0)" }.joined(separator: ","))
+                    }
+                    if let uptime = proc.uptimeSeconds {
+                        trailingParts.append("up \(formatUptime(uptime))")
+                    }
+                }
+
                 var detail = ""
                 if let summary = proc.programStatus?.summary, !summary.isEmpty {
                     detail = summary
                 } else if let excerpt = proc.lastErrorExcerpt, !excerpt.isEmpty {
                     detail = firstNonEmptyLine(in: excerpt)
                 }
+                if !detail.isEmpty {
+                    trailingParts.append(detail)
+                }
 
-                if detail.isEmpty {
+                if trailingParts.isEmpty {
                     lines.append("  \(paddedName)  \(stateLabel)")
                 } else {
-                    lines.append("  \(paddedName)  \(paddedState)  \(detail)")
+                    lines.append("  \(paddedName)  \(paddedState)  \(trailingParts.joined(separator: "  "))")
                 }
 
                 if verboseErrors && proc.isUnhealthy {
@@ -451,6 +487,24 @@ public enum ProrabCLIRunner {
             }
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    static func formatUptime(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        if clamped < 60 {
+            return "\(clamped)s"
+        }
+        if clamped < 3_600 {
+            return "\(clamped / 60)m"
+        }
+        if clamped < 86_400 {
+            let hours = clamped / 3_600
+            let mins = (clamped % 3_600) / 60
+            return mins > 0 ? "\(hours)h\(mins)m" : "\(hours)h"
+        }
+        let days = clamped / 86_400
+        let hours = (clamped % 86_400) / 3_600
+        return hours > 0 ? "\(days)d\(hours)h" : "\(days)d"
     }
 
     private static func formatCheckOK(_ payload: StatusPayload) -> String {
@@ -486,6 +540,53 @@ public enum ProrabCLIRunner {
             return CLIResult(exitCode: 0, stdout: "(no logs yet for \(payload.projectName)/\(payload.processName))\n")
         }
         return CLIResult(exitCode: 0, stdout: payload.lines.joined(separator: "\n") + "\n")
+    }
+
+    private static func formatMultiLogs(_ payloads: [LogsPayload], pathOnly: Bool, errorsOnly: Bool) -> CLIResult {
+        if pathOnly {
+            var lines: [String] = []
+            var anyPath = false
+            for payload in payloads {
+                if let path = payload.logPath, !path.isEmpty {
+                    lines.append("\(payload.processName)  \(path)")
+                    anyPath = true
+                } else {
+                    lines.append("\(payload.processName)  (no log file yet)")
+                }
+            }
+            if !anyPath {
+                return CLIResult(exitCode: 1, stderr: lines.joined(separator: "\n") + "\n")
+            }
+            return CLIResult(exitCode: 0, stdout: lines.joined(separator: "\n") + "\n")
+        }
+
+        if errorsOnly {
+            if payloads.isEmpty {
+                return CLIResult(exitCode: 0, stdout: "(no errors recorded)\n")
+            }
+            var sections: [String] = []
+            for payload in payloads {
+                let header = "==> \(payload.projectName)/\(payload.processName) <=="
+                if let excerpt = payload.lastErrorExcerpt, !excerpt.isEmpty {
+                    let trimmed = excerpt.hasSuffix("\n") ? String(excerpt.dropLast()) : excerpt
+                    sections.append("\(header)\n\(trimmed)")
+                } else {
+                    sections.append("\(header)\n(no error recorded for \(payload.projectName)/\(payload.processName))")
+                }
+            }
+            return CLIResult(exitCode: 0, stdout: sections.joined(separator: "\n\n") + "\n")
+        }
+
+        var sections: [String] = []
+        for payload in payloads {
+            let header = "==> \(payload.projectName)/\(payload.processName) <=="
+            if payload.lines.isEmpty {
+                sections.append("\(header)\n(no logs yet for \(payload.projectName)/\(payload.processName))")
+            } else {
+                sections.append("\(header)\n\(payload.lines.joined(separator: "\n"))")
+            }
+        }
+        return CLIResult(exitCode: 0, stdout: sections.joined(separator: "\n\n") + "\n")
     }
 
     private static func compactStateLabel(for proc: ProcessStatusSnapshot) -> String {

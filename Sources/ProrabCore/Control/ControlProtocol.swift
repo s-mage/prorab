@@ -6,6 +6,9 @@ public enum ControlSocketPath {
     /// Maximum byte length of `sockaddr_un.sun_path` on macOS (excluding null terminator).
     public static let maxUnixPathBytes = 103
 
+    /// Environment variable supported by both `Prorab.app` and the `prorab` CLI to override the socket path.
+    public static let envVarName = "PRORAB_SOCKET"
+
     /// Default socket path: `~/Library/Application Support/Prorab/control.sock`
     public static var defaultURL: URL {
         let base = FileManager.default.urls(
@@ -17,6 +20,18 @@ public enum ControlSocketPath {
         return base
             .appendingPathComponent("Prorab", isDirectory: true)
             .appendingPathComponent("control.sock", isDirectory: false)
+    }
+
+    /// Resolves `PRORAB_SOCKET` when set and non-empty, otherwise falls back to `defaultURL`.
+    public static func resolvedURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let raw = environment[envVarName]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty
+        {
+            return URL(fileURLWithPath: NSString(string: raw).expandingTildeInPath)
+        }
+        return defaultURL
     }
 }
 
@@ -35,6 +50,7 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var cwd: String?
     public var project: String?
     public var process: String?
+    public var processes: [String]?
     public var procfilePath: String?
     public var all: Bool
     public var lines: Int?
@@ -46,6 +62,7 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         cwd: String? = nil,
         project: String? = nil,
         process: String? = nil,
+        processes: [String]? = nil,
         procfilePath: String? = nil,
         all: Bool = false,
         lines: Int? = nil,
@@ -56,11 +73,23 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         self.cwd = cwd
         self.project = project
         self.process = process
+        self.processes = processes
         self.procfilePath = procfilePath
         self.all = all
         self.lines = lines
         self.errorsOnly = errorsOnly
         self.waitSeconds = waitSeconds
+    }
+
+    /// Unified list of requested process names, supporting both `processes` and legacy single `process`.
+    public var requestedProcesses: [String] {
+        if let processes, !processes.isEmpty {
+            return processes.filter { !$0.isEmpty }
+        }
+        if let process, !process.isEmpty {
+            return [process]
+        }
+        return []
     }
 }
 
@@ -69,6 +98,7 @@ public struct ControlResponse: Codable, Equatable, Sendable {
     public let error: String?
     public let status: StatusPayload?
     public let logs: LogsPayload?
+    public let processLogs: [LogsPayload]?
     public let healthy: Bool?
 
     public init(
@@ -76,12 +106,14 @@ public struct ControlResponse: Codable, Equatable, Sendable {
         error: String? = nil,
         status: StatusPayload? = nil,
         logs: LogsPayload? = nil,
+        processLogs: [LogsPayload]? = nil,
         healthy: Bool? = nil
     ) {
         self.ok = ok
         self.error = error
         self.status = status
         self.logs = logs
+        self.processLogs = processLogs
         self.healthy = healthy
     }
 
@@ -168,6 +200,9 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
     public let state: String
     public let isRunning: Bool
     public let isUnhealthy: Bool
+    public let pid: Int32?
+    public let uptimeSeconds: Int?
+    public let listeningPorts: [Int]?
     public let buildErrorCount: Int?
     public let exitCode: Int32?
     public let hasWarning: Bool
@@ -178,6 +213,9 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
     public init(
         entry: ProcfileEntry,
         status: ProcessStatus,
+        pid: Int32? = nil,
+        uptimeSeconds: Int? = nil,
+        listeningPorts: [Int] = [],
         hasWarning: Bool,
         programStatus: ProgramStatusRecord?,
         lastErrorExcerpt: String?,
@@ -188,6 +226,9 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
         self.command = entry.command
         self.isRunning = status.isRunning
         self.isUnhealthy = status.isUnhealthy
+        self.pid = pid
+        self.uptimeSeconds = uptimeSeconds
+        self.listeningPorts = listeningPorts.isEmpty ? nil : listeningPorts
         self.hasWarning = hasWarning
         self.programStatus = programStatus.map(ProgramStatusSnapshot.init(record:))
         self.lastErrorExcerpt = lastErrorExcerpt

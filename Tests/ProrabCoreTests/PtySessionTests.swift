@@ -215,4 +215,84 @@ struct PtySessionTests {
         #expect(waitUntil(.normal))
         #expect(exited.wait(timeout: .now() + 5) == .success)
     }
+
+    @Test("Detects TCP listening ports bound by child processes via libproc")
+    func detectsListeningPorts() throws {
+        let state = LockedTestState()
+        let bound = DispatchSemaphore(value: 0)
+
+        let pythonScript = """
+        import socket, sys, time
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(('127.0.0.1', 0))
+        s.listen(1)
+        print('BOUND_PORT=' + str(s.getsockname()[1]), flush=True)
+        time.sleep(10)
+        """
+
+        final class PortsRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var latestPorts: [Int] = []
+
+            func update(_ ports: [Int]) {
+                lock.lock()
+                latestPorts = ports
+                lock.unlock()
+            }
+
+            var current: [Int] {
+                lock.lock()
+                defer { lock.unlock() }
+                return latestPorts
+            }
+        }
+
+        let portsRecorder = PortsRecorder()
+
+        let session = try PtySession(
+            configuration: .init(
+                // Run in background + wait so python3 is guaranteed to be a forked child (pid != root_pid).
+                command: "python3 -c \"\(pythonScript)\" & wait",
+                workingDirectory: "/tmp",
+                shell: "/bin/sh"
+            ),
+            onOutput: { chunk in
+                state.append(chunk, readyMarker: "BOUND_PORT=") {
+                    bound.signal()
+                }
+            },
+            onExit: { _ in },
+            onListeningPortsChange: { ports in
+                portsRecorder.update(ports)
+            }
+        )
+        defer { session.terminateSynchronously(graceSeconds: 0.4) }
+
+        #expect(bound.wait(timeout: .now() + 5) == .success)
+
+        // Wait briefly for the full port number line to flush.
+        let deadline = Date().addingTimeInterval(2.0)
+        var expectedPort: Int?
+        while Date() < deadline {
+            if let range = state.text.range(of: "BOUND_PORT=") {
+                let digits = state.text[range.upperBound...].prefix(while: { $0.isNumber })
+                if let parsed = Int(digits), parsed > 0 {
+                    expectedPort = parsed
+                    break
+                }
+            }
+            usleep(20_000)
+        }
+
+        let port = try #require(expectedPort)
+        var detected: [Int] = []
+        let pollDeadline = Date().addingTimeInterval(2.5)
+        while Date() < pollDeadline {
+            detected = session.listeningPorts()
+            if detected.contains(port) && portsRecorder.current.contains(port) { break }
+            usleep(25_000)
+        }
+        #expect(detected.contains(port))
+        #expect(portsRecorder.current.contains(port))
+    }
 }

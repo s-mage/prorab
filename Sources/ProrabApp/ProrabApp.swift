@@ -32,7 +32,10 @@ struct ProrabApp: App {
                     if let existing = controlServer {
                         activeServer = existing
                     } else {
-                        let server = ControlServer(workspace: workspace)
+                        let server = ControlServer(
+                            workspace: workspace,
+                            socketURL: ControlSocketPath.resolvedURL()
+                        )
                         do {
                             try server.start()
                             controlServer = server

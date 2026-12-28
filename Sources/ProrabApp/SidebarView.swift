@@ -395,6 +395,13 @@ private struct ProcessTabRow: View {
         session?.programStatus
     }
 
+    private var portsText: String? {
+        guard status.isRunning, let ports = session?.detectedPorts, !ports.isEmpty else {
+            return nil
+        }
+        return ports.map { ":\($0)" }.joined(separator: " ")
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Button {
@@ -405,11 +412,22 @@ private struct ProcessTabRow: View {
                     statusGlyph
                         .frame(width: 12, alignment: .center)
 
-                    Text(entry.name)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(isFocused ? Color.white : Color.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text(entry.name)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(isFocused ? Color.white : Color.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        if let portsText {
+                            Text(portsText)
+                                .font(.system(size: 12))
+                                .monospacedDigit()
+                                .foregroundStyle(isFocused ? Color.white.opacity(0.75) : Color.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
 
                     Spacer(minLength: 4)
 

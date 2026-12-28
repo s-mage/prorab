@@ -130,4 +130,50 @@ struct ProcessDetectionTests {
         #expect(text.contains("log-line-200-"))
         #expect(!text.contains("log-line-1-"))
     }
+
+    @Test("RollingLogWriter strips CRLF across chunk boundaries and bare CR progress redraws")
+    func rollingLogStripsCarriageReturns() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prorab-cr-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let writer = RollingLogWriter(projectName: "demo", processName: "web", baseDirectory: dir)
+        writer.startNewSession(command: "bin/rails s")
+        // Split \r\n across two chunks, plus inline \r\n and bare \r spinner updates.
+        writer.append("line-one\r")
+        writer.append("\nline-two\r\n10%\r50%\r100%\r\n")
+        writer.flushSynchronously()
+
+        let text = try String(contentsOf: writer.fileURL, encoding: .utf8)
+        #expect(!text.utf8.contains(0x0D))
+        #expect(text.contains("line-one\nline-two\n10%\n50%\n100%\n"))
+    }
+
+    @Test("ProcessOutputAnalyzer tracks isBuilding and readiness across watchers and servers")
+    func tracksBuildingAndReadinessSignals() {
+        var tsc = ProcessOutputAnalyzer(command: "yarn tsc --noEmit --watch")
+        let u1 = tsc.processPlainText("[5:10:01 PM] Starting compilation in watch mode...\n")
+        #expect(u1.isBuilding == true)
+        #expect(u1.hasReportedReady == false)
+
+        let u2 = tsc.processPlainText("[5:10:03 PM] Found 0 errors. Watching for file changes.\n")
+        #expect(u2.isBuilding == false)
+        #expect(u2.hasReportedReady == true)
+
+        let u3 = tsc.processPlainText("[5:11:00 PM] File change detected. Starting incremental compilation...\n")
+        #expect(u3.isBuilding == true)
+        #expect(u3.hasReportedReady == false)
+
+        var puma = ProcessOutputAnalyzer(command: "bin/rails server")
+        let p1 = puma.processPlainText("=> Booting Puma\n")
+        #expect(p1.hasReportedReady == false)
+
+        let p2 = puma.processPlainText("* Listening on http://127.0.0.1:3000\n")
+        #expect(p2.hasReportedReady == true)
+
+        var failedServer = ProcessOutputAnalyzer(command: "bin/rails server")
+        let f1 = failedServer.processPlainText("Error listening on 127.0.0.1:3000: Address already in use\n")
+        #expect(f1.hasWarning == true)
+        #expect(f1.hasReportedReady == false)
+    }
 }

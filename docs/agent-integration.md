@@ -47,12 +47,29 @@ If you prefer a short project instruction in a repository's `AGENTS.md` or `CLAU
 ```markdown
 ## Local Dev Processes (Prorab)
 - This repo's dev servers and watchers run in Prorab. Run `prorab status` before starting any dev server or watcher — never spawn duplicate `rails s`, `sidekiq`, `tsc --watch`, or `esbuild --watch` processes.
-- Inspect failures with `prorab logs <process> --errors` or `prorab logs <process> -n 100`.
-- After dependency, migration, or `Procfile` changes, run `prorab restart <process> --wait 5s` or `prorab reload --wait 5s`.
+- Inspect failures with `prorab logs --errors`, `prorab logs <process> --errors`, or `prorab logs <process...> -n 100`.
+- After dependency, migration, or `Procfile` changes, run `prorab restart <process...> --wait 5s` or `prorab reload --wait 5s`.
 - Before finishing a task, run `prorab check --wait 3s` to verify all running processes are healthy.
 ```
 
-## 4. Optional Completion Hook (`Stop` Hook Recipe)
+## 4. Control Socket Path and Agent Sandboxes
+
+The `prorab` CLI talks to `Prorab.app` over a local `0600` Unix domain socket outside project workspaces. Sandboxed coding agents often block connections to paths outside the workspace with `errno 1` (`Operation not permitted`) unless the socket path is allowlisted or moved.
+
+- Default control socket path: `~/Library/Application Support/Prorab/control.sock`
+- Rolling plain-text log directory: `~/Library/Logs/Prorab/`
+- Socket override: set `PRORAB_SOCKET` in the environment for both `Prorab.app` and `prorab`, or pass `--socket <path>` to `prorab`
+
+To launch `Prorab.app` and `prorab` against a custom socket location such as `/tmp/prorab.sock`, set `PRORAB_SOCKET` before opening the app:
+
+```sh
+PRORAB_SOCKET=/tmp/prorab.sock open -a Prorab
+PRORAB_SOCKET=/tmp/prorab.sock prorab status
+```
+
+To keep the default socket location while avoiding sandbox approval prompts, add `~/Library/Application Support/Prorab/control.sock` to the sandbox's allowed paths.
+
+## 5. Optional Completion Hook (`Stop` Hook Recipe)
 
 Because `prorab check` exits `0` when healthy, `1` when any process has `ERR[n]` / `EXITED[code != 0]` / OSC 7501 `error` or `blocked`, and `3` when `Prorab.app` is not running, it plugs directly into harness completion hooks without any push daemon.
 

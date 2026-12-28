@@ -275,4 +275,205 @@ struct ProrabCLITests {
             workspace.stopAllProcessesSynchronously()
         }
     }
+
+    @Test("Supports multi-process restart/stop/logs, project-wide logs --errors, rich status, readiness wait, and clean CR-free logs")
+    func multiProcessRichStatusReadinessAndCleanLogs() async throws {
+        let shortID = UUID().uuidString.prefix(8)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prorab-multi-\(shortID)", isDirectory: true)
+        let projectDir = tempDir.appendingPathComponent("multi-app", isDirectory: true)
+        let logsDir = tempDir.appendingPathComponent("logs", isDirectory: true)
+        let socketURL = URL(fileURLWithPath: "/tmp/prorab-multi-\(shortID).sock")
+
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        defer {
+            _ = unlink(socketURL.path)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let serverPy = projectDir.appendingPathComponent("server.py")
+        try """
+        import socket, time
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(('127.0.0.1', 0))
+        s.listen(1)
+        port = s.getsockname()[1]
+        print(f'* Listening on http://127.0.0.1:{port}', flush=True)
+        print('progress 10%\\rprogress 100%', flush=True)
+        time.sleep(20)
+        """.write(to: serverPy, atomically: true, encoding: .utf8)
+
+        let procfileURL = projectDir.appendingPathComponent("Procfile.dev")
+        // Base64: "Web err" -> V2ViIGVycg== , "Worker err" -> V29ya2VyIGVycg==
+        let procfile = """
+        web: python3 server.py
+        tg: echo "Starting processing"; sleep 20
+        js: echo "[watch] build finished, watching for changes..."; sleep 20
+        bad1: printf '\\033]7501;state=error:app=bad1:msg=V2ViIGVycg==\\033\\\\'; sleep 20
+        bad2: printf '\\033]7501;state=error:app=bad2:msg=V29ya2VyIGVycg==\\033\\\\'; sleep 20
+        """
+        try procfile.write(to: procfileURL, atomically: true, encoding: .utf8)
+
+        let workspace = await MainActor.run {
+            WorkspaceState(spawnsProcesses: true, shell: "/bin/sh", logsDirectory: logsDir)
+        }
+        let server = ControlServer(workspace: workspace, socketURL: socketURL)
+        try server.start()
+        defer {
+            server.stop()
+            Task { @MainActor in
+                workspace.stopAllProcessesSynchronously()
+            }
+        }
+
+        // Start project
+        let start = ProrabCLIRunner.run(
+            arguments: ["start", "Procfile.dev", "--wait", "4s"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL
+        )
+        #expect(start.exitCode == 0)
+
+        // Wait briefly for web to bind its listening port
+        var webPidBefore: Int32?
+        var tgPidBefore: Int32?
+        var detectedPort: Int?
+        for _ in 0..<30 {
+            let statusJSON = ProrabCLIRunner.run(
+                arguments: ["status", "web", "tg", "--json"],
+                cwd: projectDir.path,
+                defaultSocketURL: socketURL
+            )
+            if statusJSON.exitCode == 0,
+               let decoded = try? JSONDecoder().decode(ControlResponse.self, from: Data(statusJSON.stdout.utf8)),
+               let procs = decoded.status?.projects.first?.processes
+            {
+                let web = procs.first(where: { $0.name == "web" })
+                let tg = procs.first(where: { $0.name == "tg" })
+                if let wPid = web?.pid, let tPid = tg?.pid, let port = web?.listeningPorts?.first {
+                    webPidBefore = wPid
+                    tgPidBefore = tPid
+                    detectedPort = port
+                    break
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        let initialWebPid = try #require(webPidBefore)
+        let initialTgPid = try #require(tgPidBefore)
+        let boundPort = try #require(detectedPort)
+
+        // Rich status text output includes pid=, :<port>, and up <duration>
+        let richStatus = ProrabCLIRunner.run(
+            arguments: ["status", "web", "tg"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL
+        )
+        #expect(richStatus.exitCode == 0)
+        #expect(richStatus.stdout.contains("pid=\(initialWebPid)"))
+        #expect(richStatus.stdout.contains(":\(boundPort)"))
+        #expect(richStatus.stdout.contains("up "))
+        #expect(richStatus.stdout.contains("pid=\(initialTgPid)"))
+        #expect(!richStatus.stdout.contains("bad1"))
+
+        // Multi-process parallel restart with --wait 8s returns early on readiness (far faster than 8s!)
+        let restartStart = Date()
+        let multiRestart = ProrabCLIRunner.run(
+            arguments: ["restart", "web", "tg", "--wait", "8s", "--json"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL
+        )
+        let restartElapsed = Date().timeIntervalSince(restartStart)
+        #expect(multiRestart.exitCode == 0)
+        #expect(restartElapsed < 5.0)
+
+        let restartedDecoded = try JSONDecoder().decode(ControlResponse.self, from: Data(multiRestart.stdout.utf8))
+        let restartedProcs = restartedDecoded.status?.projects.first?.processes ?? []
+        #expect(restartedProcs.map(\.name) == ["web", "tg"])
+        let newWebPid = try #require(restartedProcs.first(where: { $0.name == "web" })?.pid)
+        let newTgPid = try #require(restartedProcs.first(where: { $0.name == "tg" })?.pid)
+        #expect(newWebPid != initialWebPid)
+        #expect(newTgPid != initialTgPid)
+
+        // Logs have zero raw \r characters and multi-process logs dumps both with headers
+        let multiLogs = ProrabCLIRunner.run(
+            arguments: ["logs", "web", "tg", "-n", "20"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL
+        )
+        #expect(multiLogs.exitCode == 0)
+        #expect(!multiLogs.stdout.utf8.contains(0x0D))
+        #expect(multiLogs.stdout.contains("==> multi-app/web <=="))
+        #expect(multiLogs.stdout.contains("==> multi-app/tg <=="))
+        #expect(multiLogs.stdout.contains("Starting processing"))
+
+        // Project-wide `prorab logs --errors` (no process name) dumps errors from both bad1 and bad2
+        var sawBothErrors = false
+        for _ in 0..<20 {
+            let allErrors = ProrabCLIRunner.run(
+                arguments: ["logs", "--errors"],
+                cwd: projectDir.path,
+                defaultSocketURL: socketURL
+            )
+            if allErrors.exitCode == 0
+                && allErrors.stdout.contains("==> multi-app/bad1 <==")
+                && allErrors.stdout.contains("Web err")
+                && allErrors.stdout.contains("==> multi-app/bad2 <==")
+                && allErrors.stdout.contains("Worker err")
+                && !allErrors.stdout.contains("==> multi-app/web <==")
+            {
+                sawBothErrors = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(sawBothErrors)
+
+        // Multi-process stop stops both bad1 and bad2 in one call -> project-wide logs --errors now clean
+        let multiStop = ProrabCLIRunner.run(
+            arguments: ["stop", "bad1", "bad2"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL
+        )
+        #expect(multiStop.exitCode == 0)
+
+        let cleanCheck = ProrabCLIRunner.run(
+            arguments: ["check", "--wait", "2s"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL
+        )
+        #expect(cleanCheck.exitCode == 0)
+
+        let noErrors = ProrabCLIRunner.run(
+            arguments: ["logs", "--errors"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL
+        )
+        #expect(noErrors.exitCode == 0)
+        #expect(noErrors.stdout.contains("(no errors recorded)"))
+
+        await MainActor.run {
+            workspace.stopAllProcessesSynchronously()
+        }
+    }
+
+    @Test("Resolves PRORAB_SOCKET env override, formats uptime, and sanitizes CR lines")
+    func socketEnvUptimeAndSanitizeHelpers() {
+        let envSocket = ControlSocketPath.resolvedURL(environment: ["PRORAB_SOCKET": "/tmp/custom-prorab.sock"])
+        #expect(envSocket.path == "/tmp/custom-prorab.sock")
+
+        let defaultResolved = ControlSocketPath.resolvedURL(environment: [:])
+        #expect(defaultResolved == ControlSocketPath.defaultURL)
+
+        #expect(ProrabCLIRunner.formatUptime(0) == "0s")
+        #expect(ProrabCLIRunner.formatUptime(45) == "45s")
+        #expect(ProrabCLIRunner.formatUptime(240) == "4m")
+        #expect(ProrabCLIRunner.formatUptime(7_200) == "2h")
+        #expect(ProrabCLIRunner.formatUptime(8_100) == "2h15m")
+        #expect(ProrabCLIRunner.formatUptime(93_600) == "1d2h")
+
+        #expect(ControlServer.sanitizeLine("hello\r") == "hello")
+        #expect(ControlServer.sanitizeLine("10%\r50%\r100%\r") == "100%")
+        #expect(ControlServer.sanitizeMultilineText("a\r\nb\r\n") == "a\nb\n")
+    }
 }

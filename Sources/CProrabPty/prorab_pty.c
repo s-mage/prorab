@@ -1,11 +1,14 @@
 #include "prorab_pty.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/proc_info.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <util.h>
@@ -179,4 +182,140 @@ int prorab_pty_resize(
         return errno;
     }
     return 0;
+}
+
+static void add_unique_pid(pid_t *pids, size_t *count, size_t cap, pid_t pid) {
+    if (pid <= 0 || *count >= cap) {
+        return;
+    }
+    for (size_t i = 0; i < *count; i++) {
+        if (pids[i] == pid) {
+            return;
+        }
+    }
+    pids[(*count)++] = pid;
+}
+
+static void add_unique_port(uint16_t *ports, size_t *count, size_t cap, uint16_t port) {
+    if (port == 0 || *count >= cap) {
+        return;
+    }
+    for (size_t i = 0; i < *count; i++) {
+        if (ports[i] == port) {
+            return;
+        }
+    }
+    ports[(*count)++] = port;
+}
+
+static void collect_ports_for_pid(pid_t pid, uint16_t *ports, size_t *port_count, size_t max_ports) {
+    if (*port_count >= max_ports) {
+        return;
+    }
+
+    int needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (needed <= 0) {
+        return;
+    }
+
+    // Add slight headroom in case descriptors are opened between sizing and query.
+    int buf_size = needed + (int)(16 * sizeof(struct proc_fdinfo));
+    struct proc_fdinfo *fds = (struct proc_fdinfo *)malloc((size_t)buf_size);
+    if (fds == NULL) {
+        return;
+    }
+
+    int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, buf_size);
+    if (bytes > 0) {
+        int fd_count = bytes / (int)sizeof(struct proc_fdinfo);
+        for (int i = 0; i < fd_count && *port_count < max_ports; i++) {
+            if (fds[i].proc_fdtype != PROX_FDTYPE_SOCKET) {
+                continue;
+            }
+            struct socket_fdinfo si;
+            memset(&si, 0, sizeof(si));
+            int sbytes = proc_pidfdinfo(
+                pid,
+                fds[i].proc_fd,
+                PROC_PIDFDSOCKETINFO,
+                &si,
+                (int)sizeof(si)
+            );
+            if (sbytes != (int)sizeof(si)) {
+                continue;
+            }
+            int family = si.psi.soi_family;
+            if (family != AF_INET && family != AF_INET6) {
+                continue;
+            }
+            if (si.psi.soi_kind != SOCKINFO_TCP) {
+                continue;
+            }
+            if (si.psi.soi_proto.pri_tcp.tcpsi_state != TSI_S_LISTEN) {
+                continue;
+            }
+            uint16_t port = ntohs((uint16_t)si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport);
+            add_unique_port(ports, port_count, max_ports, port);
+        }
+    }
+
+    free(fds);
+}
+
+size_t prorab_pty_listening_ports(
+    pid_t root_pid,
+    uint16_t *out_ports,
+    size_t max_ports
+) {
+    if (root_pid <= 0 || out_ports == NULL || max_ports == 0) {
+        return 0;
+    }
+
+    enum { MAX_TREE_PIDS = 256 };
+    pid_t pids[MAX_TREE_PIDS];
+    size_t pid_count = 0;
+
+    add_unique_pid(pids, &pid_count, MAX_TREE_PIDS, root_pid);
+
+    // 1. Collect all members of the process group (pgid == root_pid via setsid()).
+    // Note: proc_listpgrppids / proc_listchildpids return a PID count (not byte count),
+    // while proc_listpids returns bytes. Using proc_listpgrppids/proc_listchildpids directly
+    // as counts (clamped to MAX_TREE_PIDS) handles forked children cleanly (e.g. yarn/npm/mise).
+    pid_t scratch[MAX_TREE_PIDS];
+    int pgrp_count = proc_listpgrppids(root_pid, scratch, (int)sizeof(scratch));
+    if (pgrp_count > 0) {
+        size_t n = (size_t)pgrp_count < MAX_TREE_PIDS ? (size_t)pgrp_count : MAX_TREE_PIDS;
+        for (size_t i = 0; i < n; i++) {
+            add_unique_pid(pids, &pid_count, MAX_TREE_PIDS, scratch[i]);
+        }
+    }
+
+    // 2. BFS over child PIDs in case a child called setsid() or spawned workers in another pgrp.
+    for (size_t idx = 0; idx < pid_count && pid_count < MAX_TREE_PIDS; idx++) {
+        int child_count = proc_listchildpids(pids[idx], scratch, (int)sizeof(scratch));
+        if (child_count > 0) {
+            size_t n = (size_t)child_count < MAX_TREE_PIDS ? (size_t)child_count : MAX_TREE_PIDS;
+            for (size_t i = 0; i < n; i++) {
+                add_unique_pid(pids, &pid_count, MAX_TREE_PIDS, scratch[i]);
+            }
+        }
+    }
+
+    size_t port_count = 0;
+    for (size_t i = 0; i < pid_count && port_count < max_ports; i++) {
+        collect_ports_for_pid(pids[i], out_ports, &port_count, max_ports);
+    }
+
+    // Sort ports ascending (insertion sort; port_count is tiny).
+    for (size_t i = 1; i < port_count; i++) {
+        uint16_t key = out_ports[i];
+        size_t j = i;
+        while (j > 0 && out_ports[j - 1] > key) {
+            out_ports[j] = out_ports[j - 1];
+            j--;
+        }
+        out_ports[j] = key;
+    }
+
+    return port_count;
 }

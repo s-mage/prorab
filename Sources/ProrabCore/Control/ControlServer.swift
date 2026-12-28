@@ -248,11 +248,10 @@ public final class ControlServer: @unchecked Sendable {
         case let .failure(message):
             return .failure(message)
         case let .success(projects):
-            let payload = makeStatusPayload(projects: projects, processFilter: request.process, workspace: workspace)
-            if let filter = request.process, !filter.isEmpty,
-               payload.projects.allSatisfy({ $0.processes.isEmpty })
-            {
-                return .failure("No process named '\(filter)' found in matched project(s).")
+            let requested = request.requestedProcesses
+            let payload = makeStatusPayload(projects: projects, processFilters: requested, workspace: workspace)
+            if let missing = firstMissingProcess(requested: requested, in: payload) {
+                return .failure("No process named '\(missing)' found in matched project(s).")
             }
             return ControlResponse(ok: true, status: payload)
         }
@@ -267,21 +266,20 @@ public final class ControlServer: @unchecked Sendable {
         case let .failure(message):
             return .failure(message)
         case let .success(projects):
+            let requested = request.requestedProcesses
             let waitSeconds = clampedWaitSeconds(request.waitSeconds)
             if waitSeconds > 0 {
                 await waitForCheckToSettle(
                     projects: projects,
-                    processFilter: request.process,
+                    processFilters: requested,
                     workspace: workspace,
                     timeout: waitSeconds
                 )
             }
 
-            let payload = makeStatusPayload(projects: projects, processFilter: request.process, workspace: workspace)
-            if let filter = request.process, !filter.isEmpty,
-               payload.projects.allSatisfy({ $0.processes.isEmpty })
-            {
-                return .failure("No process named '\(filter)' found in matched project(s).")
+            let payload = makeStatusPayload(projects: projects, processFilters: requested, workspace: workspace)
+            if let missing = firstMissingProcess(requested: requested, in: payload) {
+                return .failure("No process named '\(missing)' found in matched project(s).")
             }
             let healthy = payload.unhealthyCount == 0
                 && payload.projects.allSatisfy { $0.loadError == nil }
@@ -294,8 +292,42 @@ public final class ControlServer: @unchecked Sendable {
         request: ControlRequest,
         workspace: WorkspaceState
     ) -> ControlResponse {
-        guard let processName = request.process, !processName.isEmpty else {
-            return .failure("Missing required process name for logs.")
+        let requested = request.requestedProcesses
+
+        // Project-wide error dump (`prorab logs --errors` with no process name)
+        if requested.isEmpty {
+            guard request.errorsOnly else {
+                return .failure("Missing required process name for logs.")
+            }
+
+            let projects: [ProjectEntry]
+            switch resolveProjects(request: request, workspace: workspace, fallbackToAllWhenUnmatched: false) {
+            case let .failure(message):
+                return .failure(message)
+            case let .success(matched):
+                projects = matched
+            }
+
+            var errorPayloads: [LogsPayload] = []
+            for project in projects {
+                let entries = workspace.loadedProcesses[project.id] ?? []
+                for entry in entries {
+                    let selection = ProcessSelection(projectID: project.id, entryID: entry.id)
+                    let session = workspace.session(for: selection)
+                    session?.flushLog()
+                    guard let rawError = session?.lastErrorExcerpt, !rawError.isEmpty else { continue }
+                    let cleanedError = sanitizeMultilineText(rawError)
+                    let errorLines = cleanedError.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                    errorPayloads.append(LogsPayload(
+                        projectName: project.displayName,
+                        processName: entry.name,
+                        logPath: session?.logFileURL?.path,
+                        lastErrorExcerpt: cleanedError,
+                        lines: errorLines
+                    ))
+                }
+            }
+            return ControlResponse(ok: true, processLogs: errorPayloads)
         }
 
         let projects: [ProjectEntry]
@@ -310,40 +342,67 @@ public final class ControlServer: @unchecked Sendable {
             return .failure("No matching project found.")
         }
 
-        guard let entry = findEntry(named: processName, in: project.id, workspace: workspace) else {
-            let available = (workspace.loadedProcesses[project.id] ?? []).map(\.name).joined(separator: ", ")
-            return .failure("Process '\(processName)' not found in \(project.displayName). Available: \(available)")
+        // Validate all requested process names up front.
+        var resolvedEntries: [ProcfileEntry] = []
+        for processName in requested {
+            guard let entry = findEntry(named: processName, in: project.id, workspace: workspace) else {
+                let available = (workspace.loadedProcesses[project.id] ?? []).map(\.name).joined(separator: ", ")
+                return .failure("Process '\(processName)' not found in \(project.displayName). Available: \(available)")
+            }
+            resolvedEntries.append(entry)
         }
 
+        let lineLimit = max(1, min(Self.maxLogLines, request.lines ?? Self.defaultLogLines))
+        let payloads: [LogsPayload] = resolvedEntries.map { entry in
+            makeLogsPayload(
+                project: project,
+                entry: entry,
+                errorsOnly: request.errorsOnly,
+                lineLimit: lineLimit,
+                workspace: workspace
+            )
+        }
+
+        if payloads.count == 1 {
+            return ControlResponse(ok: true, logs: payloads[0])
+        }
+        return ControlResponse(ok: true, processLogs: payloads)
+    }
+
+    @MainActor
+    private static func makeLogsPayload(
+        project: ProjectEntry,
+        entry: ProcfileEntry,
+        errorsOnly: Bool,
+        lineLimit: Int,
+        workspace: WorkspaceState
+    ) -> LogsPayload {
         let selection = ProcessSelection(projectID: project.id, entryID: entry.id)
         let session = workspace.session(for: selection)
         session?.flushLog()
 
         let logURL = session?.logFileURL
-        let lastError = session?.lastErrorExcerpt
+        let lastError = session?.lastErrorExcerpt.map(sanitizeMultilineText)
 
-        if request.errorsOnly {
+        if errorsOnly {
             let errorLines = lastError.map { $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) } ?? []
-            let payload = LogsPayload(
+            return LogsPayload(
                 projectName: project.displayName,
                 processName: entry.name,
                 logPath: logURL?.path,
                 lastErrorExcerpt: lastError,
                 lines: errorLines
             )
-            return ControlResponse(ok: true, logs: payload)
         }
 
-        let lineLimit = max(1, min(Self.maxLogLines, request.lines ?? Self.defaultLogLines))
         let lines = readTailLines(from: logURL, maxLines: lineLimit)
-        let payload = LogsPayload(
+        return LogsPayload(
             projectName: project.displayName,
             processName: entry.name,
             logPath: logURL?.path,
             lastErrorExcerpt: lastError,
             lines: lines
         )
-        return ControlResponse(ok: true, logs: payload)
     }
 
     private enum LifecycleAction {
@@ -372,7 +431,9 @@ public final class ControlServer: @unchecked Sendable {
             )
         }
 
-        if request.all && (request.project == nil || request.project?.isEmpty == true) && (request.process == nil || request.process?.isEmpty == true) {
+        let requested = request.requestedProcesses
+
+        if request.all && (request.project == nil || request.project?.isEmpty == true) && requested.isEmpty {
             switch action {
             case .start:
                 workspace.runAllProjects()
@@ -388,12 +449,12 @@ public final class ControlServer: @unchecked Sendable {
             if waitSeconds > 0 && action != .stop {
                 await waitAfterLifecycleChange(
                     projects: workspace.projects,
-                    processFilter: nil,
+                    processFilters: [],
                     workspace: workspace,
                     timeout: waitSeconds
                 )
             }
-            let payload = makeStatusPayload(projects: workspace.projects, processFilter: nil, workspace: workspace)
+            let payload = makeStatusPayload(projects: workspace.projects, processFilters: [], workspace: workspace)
             return ControlResponse(ok: true, status: payload, healthy: payload.unhealthyCount == 0)
         }
 
@@ -409,37 +470,46 @@ public final class ControlServer: @unchecked Sendable {
             return .failure("No matching project found.")
         }
 
-        if let processName = request.process, !processName.isEmpty {
-            guard let entry = findEntry(named: processName, in: project.id, workspace: workspace) else {
-                let available = (workspace.loadedProcesses[project.id] ?? []).map(\.name).joined(separator: ", ")
-                return .failure("Process '\(processName)' not found in \(project.displayName). Available: \(available)")
+        if !requested.isEmpty {
+            // Validate all requested process names before triggering any lifecycle changes.
+            var resolvedEntries: [ProcfileEntry] = []
+            for processName in requested {
+                guard let entry = findEntry(named: processName, in: project.id, workspace: workspace) else {
+                    let available = (workspace.loadedProcesses[project.id] ?? []).map(\.name).joined(separator: ", ")
+                    return .failure("Process '\(processName)' not found in \(project.displayName). Available: \(available)")
+                }
+                resolvedEntries.append(entry)
             }
-            let selection = ProcessSelection(projectID: project.id, entryID: entry.id)
 
-            switch action {
-            case .start:
-                if workspace.status(for: selection).isRunning {
-                    // Already running — leave running cleanly.
-                } else {
+            // Trigger all requested processes together so restarts happen concurrently.
+            for entry in resolvedEntries {
+                let selection = ProcessSelection(projectID: project.id, entryID: entry.id)
+                switch action {
+                case .start:
+                    if workspace.status(for: selection).isRunning {
+                        // Already running — leave running cleanly.
+                    } else {
+                        workspace.restartProcess(selection: selection)
+                    }
+                case .stop:
+                    workspace.stopProcess(selection: selection)
+                case .restart, .reload:
                     workspace.restartProcess(selection: selection)
                 }
-            case .stop:
-                workspace.stopProcess(selection: selection)
-            case .restart, .reload:
-                workspace.restartProcess(selection: selection)
             }
 
+            let entryIDs = resolvedEntries.map(\.id)
             let waitSeconds = clampedWaitSeconds(request.waitSeconds)
             if waitSeconds > 0 && action != .stop {
                 await waitAfterLifecycleChange(
                     projects: [project],
-                    processFilter: entry.id,
+                    processFilters: entryIDs,
                     workspace: workspace,
                     timeout: waitSeconds
                 )
             }
 
-            let payload = makeStatusPayload(projects: [project], processFilter: entry.id, workspace: workspace)
+            let payload = makeStatusPayload(projects: [project], processFilters: entryIDs, workspace: workspace)
             return ControlResponse(ok: true, status: payload, healthy: payload.unhealthyCount == 0)
         } else {
             switch action {
@@ -455,13 +525,13 @@ public final class ControlServer: @unchecked Sendable {
             if waitSeconds > 0 && action != .stop {
                 await waitAfterLifecycleChange(
                     projects: [project],
-                    processFilter: nil,
+                    processFilters: [],
                     workspace: workspace,
                     timeout: waitSeconds
                 )
             }
 
-            let payload = makeStatusPayload(projects: [project], processFilter: nil, workspace: workspace)
+            let payload = makeStatusPayload(projects: [project], processFilters: [], workspace: workspace)
             return ControlResponse(ok: true, status: payload, healthy: payload.unhealthyCount == 0)
         }
     }
@@ -503,13 +573,13 @@ public final class ControlServer: @unchecked Sendable {
         if waitSeconds > 0 {
             await waitAfterLifecycleChange(
                 projects: [project],
-                processFilter: nil,
+                processFilters: [],
                 workspace: workspace,
                 timeout: waitSeconds
             )
         }
 
-        let payload = makeStatusPayload(projects: [project], processFilter: nil, workspace: workspace)
+        let payload = makeStatusPayload(projects: [project], processFilters: [], workspace: workspace)
         return ControlResponse(ok: true, status: payload, healthy: payload.unhealthyCount == 0)
     }
 
@@ -518,19 +588,23 @@ public final class ControlServer: @unchecked Sendable {
     @MainActor
     private static func waitForCheckToSettle(
         projects: [ProjectEntry],
-        processFilter: String?,
+        processFilters: [String],
         workspace: WorkspaceState,
         timeout: Double
     ) async {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            let payload = makeStatusPayload(projects: projects, processFilter: processFilter, workspace: workspace)
+            let payload = makeStatusPayload(projects: projects, processFilters: processFilters, workspace: workspace)
             if payload.unhealthyCount > 0 {
                 return
             }
             let hasInFlight = payload.projects.contains { project in
                 project.processes.contains { proc in
-                    proc.state == "stopping" || proc.programStatus?.state == "working"
+                    if proc.state == "stopping" || proc.programStatus?.state == "working" {
+                        return true
+                    }
+                    let selection = ProcessSelection(projectID: project.id, entryID: proc.id)
+                    return workspace.session(for: selection)?.isBuilding == true
                 }
             }
             if !hasInFlight {
@@ -543,33 +617,69 @@ public final class ControlServer: @unchecked Sendable {
     @MainActor
     private static func waitAfterLifecycleChange(
         projects: [ProjectEntry],
-        processFilter: String?,
+        processFilters: [String],
         workspace: WorkspaceState,
         timeout: Double
     ) async {
         let startTime = Date()
         let deadline = startTime.addingTimeInterval(timeout)
         let minGrace = min(timeout, 0.35)
-        var sawWorking = false
+        var sawWorking: Set<ProcessSelection> = []
 
         while Date() < deadline {
             try? await Task.sleep(for: .milliseconds(100))
-            let payload = makeStatusPayload(projects: projects, processFilter: processFilter, workspace: workspace)
+            let payload = makeStatusPayload(projects: projects, processFilters: processFilters, workspace: workspace)
 
             // Return immediately on failure or attention prompt.
             if payload.unhealthyCount > 0 {
                 return
             }
 
-            let anyWorking = payload.projects.contains { project in
-                project.processes.contains { $0.programStatus?.state == "working" }
-            }
-            if anyWorking {
-                sawWorking = true
+            var totalProcesses = 0
+            var allSettled = true
+
+            for project in payload.projects {
+                for proc in project.processes {
+                    totalProcesses += 1
+                    let selection = ProcessSelection(projectID: project.id, entryID: proc.id)
+                    let session = workspace.session(for: selection)
+
+                    if proc.programStatus?.state == "working" {
+                        sawWorking.insert(selection)
+                        allSettled = false
+                        continue
+                    }
+
+                    if proc.state == "stopping" {
+                        allSettled = false
+                        continue
+                    }
+
+                    if proc.state == "stopped" || (proc.state == "exited" && proc.exitCode == 0) {
+                        continue
+                    }
+
+                    if proc.state == "running" {
+                        if session?.isBuilding == true {
+                            allSettled = false
+                            continue
+                        }
+                        let hasPort = !(proc.listeningPorts ?? []).isEmpty
+                        let hasReadyLog = session?.hasReportedReady == true
+                        let finishedOscWork = sawWorking.contains(selection)
+                        let oscDone = proc.programStatus?.state == "done"
+
+                        if !(hasPort || hasReadyLog || finishedOscWork || oscDone) {
+                            allSettled = false
+                        }
+                    } else {
+                        allSettled = false
+                    }
+                }
             }
 
-            // If an OSC 7501 process finished working cleanly after the brief grace window, return early.
-            if sawWorking && !anyWorking && Date().timeIntervalSince(startTime) >= minGrace {
+            // Return early once every targeted process has settled/reported readiness after the grace window.
+            if totalProcesses > 0 && allSettled && Date().timeIntervalSince(startTime) >= minGrace {
                 return
             }
         }
@@ -655,17 +765,31 @@ public final class ControlServer: @unchecked Sendable {
             ?? entries.first(where: { $0.name == query })
     }
 
+    private static func firstMissingProcess(requested: [String], in payload: StatusPayload) -> String? {
+        guard !requested.isEmpty else { return nil }
+        for query in requested {
+            let found = payload.projects.contains { project in
+                project.processes.contains { $0.id == query || $0.name == query }
+            }
+            if !found {
+                return query
+            }
+        }
+        return nil
+    }
+
     @MainActor
     private static func makeStatusPayload(
         projects: [ProjectEntry],
-        processFilter: String?,
+        processFilters: [String],
         workspace: WorkspaceState
     ) -> StatusPayload {
+        let filterSet = Set(processFilters)
         let snapshots: [ProjectStatusSnapshot] = projects.map { project in
             let allEntries = workspace.loadedProcesses[project.id] ?? []
             let filteredEntries: [ProcfileEntry]
-            if let processFilter, !processFilter.isEmpty {
-                filteredEntries = allEntries.filter { $0.id == processFilter || $0.name == processFilter }
+            if !filterSet.isEmpty {
+                filteredEntries = allEntries.filter { filterSet.contains($0.id) || filterSet.contains($0.name) }
             } else {
                 filteredEntries = allEntries
             }
@@ -673,12 +797,17 @@ public final class ControlServer: @unchecked Sendable {
             let processSnapshots = filteredEntries.map { entry in
                 let selection = ProcessSelection(projectID: project.id, entryID: entry.id)
                 let session = workspace.session(for: selection)
+                let status = session?.status ?? .stopped
+                let ports = session?.listeningPorts() ?? []
                 return ProcessStatusSnapshot(
                     entry: entry,
-                    status: session?.status ?? .stopped,
+                    status: status,
+                    pid: session?.pid,
+                    uptimeSeconds: session?.uptimeSeconds,
+                    listeningPorts: ports,
                     hasWarning: session?.hasWarning ?? false,
                     programStatus: session?.programStatus,
-                    lastErrorExcerpt: session?.lastErrorExcerpt,
+                    lastErrorExcerpt: session?.lastErrorExcerpt.map(sanitizeMultilineText),
                     logPath: session?.logFileURL?.path
                 )
             }
@@ -730,7 +859,10 @@ public final class ControlServer: @unchecked Sendable {
         guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else {
             return []
         }
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        var lines = normalized
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { sanitizeLine(String($0)) }
         if lines.last == "" {
             lines.removeLast()
         }
@@ -738,6 +870,26 @@ public final class ControlServer: @unchecked Sendable {
             return lines
         }
         return Array(lines.suffix(maxLines))
+    }
+
+    static func sanitizeMultilineText(_ text: String) -> String {
+        guard text.utf8.contains(0x0D) else { return text }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        return normalized
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { sanitizeLine(String($0)) }
+            .joined(separator: "\n")
+    }
+
+    static func sanitizeLine(_ raw: String) -> String {
+        guard raw.utf8.contains(0x0D) else { return raw }
+        var scalars = Substring.UnicodeScalarView(raw.unicodeScalars)
+        while scalars.last == "\r" {
+            scalars.removeLast()
+        }
+        guard scalars.contains("\r") else { return String(scalars) }
+        let segments = scalars.split(separator: "\r", omittingEmptySubsequences: true)
+        return segments.last.map(String.init) ?? ""
     }
 
     // MARK: - Low-level POSIX Socket I/O

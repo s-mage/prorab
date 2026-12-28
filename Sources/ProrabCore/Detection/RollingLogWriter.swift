@@ -12,6 +12,7 @@ public final class RollingLogWriter: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "local.prorab.logwriter", qos: .utility)
     private var fileHandle: FileHandle?
     private var currentSize: Int = 0
+    private var pendingCR = false
 
     public static var defaultLogsDirectory: URL {
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
@@ -75,6 +76,7 @@ public final class RollingLogWriter: @unchecked Sendable {
     private func resetFileSync(initialText: String) {
         try? fileHandle?.close()
         fileHandle = nil
+        pendingCR = false
 
         let dir = fileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -87,7 +89,10 @@ public final class RollingLogWriter: @unchecked Sendable {
         _ = try? fileHandle?.seekToEnd()
     }
 
-    private func appendSync(_ data: Data) {
+    private func appendSync(_ rawData: Data) {
+        let data = normalizeLineEndingsSync(rawData)
+        guard !data.isEmpty else { return }
+
         if fileHandle == nil {
             let dir = fileURL.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -138,6 +143,33 @@ public final class RollingLogWriter: @unchecked Sendable {
         currentSize = tail.count
         fileHandle = try? FileHandle(forWritingTo: fileURL)
         _ = try? fileHandle?.seekToEnd()
+    }
+
+    /// Normalizes PTY `\r\n` to `\n` (including across chunk boundaries) and converts bare `\r`
+    /// overwrites to `\n` so rolling log files never contain raw carriage returns.
+    private func normalizeLineEndingsSync(_ data: Data) -> Data {
+        guard !data.isEmpty else { return data }
+        var output = [UInt8]()
+        output.reserveCapacity(data.count)
+
+        for byte in data {
+            if byte == 0x0D { // '\r'
+                pendingCR = true
+                continue
+            }
+            if pendingCR {
+                pendingCR = false
+                if byte == 0x0A { // '\n' completes CRLF
+                    output.append(0x0A)
+                    continue
+                }
+                // Bare CR followed by non-LF text (e.g. progress redraw): break line cleanly.
+                output.append(0x0A)
+            }
+            output.append(byte)
+        }
+
+        return Data(output)
     }
 
     public static func sanitizePathComponent(_ raw: String) -> String {

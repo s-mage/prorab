@@ -80,16 +80,19 @@ public final class PtySession: @unchecked Sendable {
     private var readSource: DispatchSourceRead?
     private var processSource: DispatchSourceProcess?
     private var inputModeTimer: DispatchSourceTimer?
+    private var listeningPortsTimer: DispatchSourceTimer?
     private var hasExited = false
     private var exitCodeValue: Int32?
 
     // Accessed strictly on `ioQueue`.
     private var publishedInputMode: PtyInputMode = .normal
     private var pendingNonNormalMode: PtyInputMode?
+    private var publishedListeningPorts: [Int] = []
 
     private let onOutput: @Sendable (Data) -> Void
     private let onExit: @Sendable (Int32) -> Void
     private let onInputModeChange: (@Sendable (PtyInputMode) -> Void)?
+    private let onListeningPortsChange: (@Sendable ([Int]) -> Void)?
 
     public var isRunning: Bool {
         lock.lock()
@@ -123,11 +126,13 @@ public final class PtySession: @unchecked Sendable {
         configuration: Configuration,
         onOutput: @escaping @Sendable (Data) -> Void,
         onExit: @escaping @Sendable (Int32) -> Void,
-        onInputModeChange: (@Sendable (PtyInputMode) -> Void)? = nil
+        onInputModeChange: (@Sendable (PtyInputMode) -> Void)? = nil,
+        onListeningPortsChange: (@Sendable ([Int]) -> Void)? = nil
     ) throws {
         self.onOutput = onOutput
         self.onExit = onExit
         self.onInputModeChange = onInputModeChange
+        self.onListeningPortsChange = onListeningPortsChange
 
         let env = Self.buildEnvironment(extra: configuration.extraEnvironment)
         let args = [configuration.shell, "-l", "-c", configuration.command]
@@ -205,6 +210,18 @@ public final class PtySession: @unchecked Sendable {
         _ = prorab_pty_resize(fd, max(1, cols), max(1, rows), widthPx, heightPx)
     }
 
+    /// Returns unique sorted TCP ports currently bound in `LISTEN` state by this process group or descendants.
+    public func listeningPorts(maxPorts: Int = 16) -> [Int] {
+        guard isRunning, maxPorts > 0 else { return [] }
+        var ports = [UInt16](repeating: 0, count: maxPorts)
+        let count = ports.withUnsafeMutableBufferPointer { buf -> Int in
+            guard let base = buf.baseAddress else { return 0 }
+            return Int(prorab_pty_listening_ports(pid, base, buf.count))
+        }
+        guard count > 0 else { return [] }
+        return ports.prefix(count).map(Int.init)
+    }
+
     /// Gracefully stops the entire process group (`SIGINT` -> `SIGTERM` -> `SIGKILL`) asynchronously.
     public func stop(graceSeconds: TimeInterval = 0.6) {
         guard isRunning else { return }
@@ -270,15 +287,31 @@ public final class PtySession: @unchecked Sendable {
             modeTimer = timer
         }
 
+        var portsTimer: DispatchSourceTimer?
+        if onListeningPortsChange != nil {
+            let timer = DispatchSource.makeTimerSource(queue: ioQueue)
+            timer.schedule(
+                deadline: .now() + .milliseconds(400),
+                repeating: .milliseconds(1_500),
+                leeway: .milliseconds(300)
+            )
+            timer.setEventHandler { [weak self] in
+                self?.pollListeningPorts()
+            }
+            portsTimer = timer
+        }
+
         lock.lock()
         self.readSource = readSrc
         self.processSource = procSrc
         self.inputModeTimer = modeTimer
+        self.listeningPortsTimer = portsTimer
         lock.unlock()
 
         readSrc.resume()
         procSrc.resume()
         modeTimer?.resume()
+        portsTimer?.resume()
 
         // Check immediately in case an ultra-fast command exited before the dispatch source armed.
         ioQueue.async { [weak self] in
@@ -306,6 +339,15 @@ public final class PtySession: @unchecked Sendable {
             onInputModeChange(current)
         } else {
             pendingNonNormalMode = current
+        }
+    }
+
+    private func pollListeningPorts() {
+        guard let onListeningPortsChange else { return }
+        let current = listeningPorts()
+        if current != publishedListeningPorts {
+            publishedListeningPorts = current
+            onListeningPortsChange(current)
         }
     }
 
@@ -407,12 +449,14 @@ public final class PtySession: @unchecked Sendable {
         let shouldNotify: Bool
         let procSrc: DispatchSourceProcess?
         let modeTimer: DispatchSourceTimer?
+        let portsTimer: DispatchSourceTimer?
 
         lock.lock()
         if hasExited {
             shouldNotify = false
             procSrc = nil
             modeTimer = nil
+            portsTimer = nil
         } else {
             hasExited = true
             exitCodeValue = decoded
@@ -421,10 +465,13 @@ public final class PtySession: @unchecked Sendable {
             processSource = nil
             modeTimer = inputModeTimer
             inputModeTimer = nil
+            portsTimer = listeningPortsTimer
+            listeningPortsTimer = nil
         }
         lock.unlock()
 
         modeTimer?.cancel()
+        portsTimer?.cancel()
         procSrc?.cancel()
         if shouldNotify {
             onExit(decoded)
@@ -444,12 +491,15 @@ public final class PtySession: @unchecked Sendable {
         let rSrc = readSource
         let pSrc = processSource
         let modeTimer = inputModeTimer
+        let portsTimer = listeningPortsTimer
         readSource = nil
         processSource = nil
         inputModeTimer = nil
+        listeningPortsTimer = nil
         lock.unlock()
 
         modeTimer?.cancel()
+        portsTimer?.cancel()
         pSrc?.cancel()
         if let rSrc {
             rSrc.cancel()

@@ -195,7 +195,7 @@ private struct TerminalPaneView: View {
         return HStack(spacing: isMultiPane ? 6 : 10) {
             // Unified 12pt typography: bold process name, monospace command, green Running, normal rest.
             // Omits repeated project prefix in multi-pane mode when all visible panes share one project.
-            HStack(spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 if showProjectPrefix {
                     Text(project.displayName)
                         .foregroundStyle(isFocused || !isMultiPane ? .primary : .secondary)
@@ -203,10 +203,21 @@ private struct TerminalPaneView: View {
                     Text("/")
                         .foregroundStyle(.secondary)
                 }
-                Text(entry.name)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(isFocused || !isMultiPane ? .primary : .secondary)
-                    .lineLimit(1)
+
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text(entry.name)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(isFocused || !isMultiPane ? .primary : .secondary)
+                        .lineLimit(1)
+
+                    if status.isRunning, let ports = session?.detectedPorts, !ports.isEmpty {
+                        Text(ports.map { ":\($0)" }.joined(separator: " "))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
             }
             .fixedSize(horizontal: true, vertical: false)
             .contentShape(Rectangle())

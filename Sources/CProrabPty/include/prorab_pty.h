@@ -1,6 +1,7 @@
 #ifndef PRORAB_PTY_H
 #define PRORAB_PTY_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
 
@@ -40,6 +41,15 @@ int prorab_pty_resize(
     uint16_t rows,
     uint16_t width_px,
     uint16_t height_px
+);
+
+/// Inspects the process group and descendant tree rooted at `root_pid` via macOS libproc
+/// and writes unique sorted TCP listening ports into `out_ports` (up to `max_ports`).
+/// Returns the number of ports written.
+size_t prorab_pty_listening_ports(
+    pid_t root_pid,
+    uint16_t *out_ports,
+    size_t max_ports
 );
 
 #ifdef __cplusplus

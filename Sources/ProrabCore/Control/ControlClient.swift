@@ -4,6 +4,7 @@ import Foundation
 public enum ControlClientError: Error, LocalizedError, Sendable {
     case socketPathTooLong(String)
     case appNotRunning(String)
+    case permissionDenied(String, Int32)
     case transportError(String)
     case invalidResponse(String)
 
@@ -13,6 +14,8 @@ public enum ControlClientError: Error, LocalizedError, Sendable {
             return "Control socket path is too long: \(path)"
         case let .appNotRunning(path):
             return "Prorab.app is not running (could not connect to \(path)). Launch Prorab first."
+        case let .permissionDenied(path, code):
+            return "Permission denied connecting to Prorab control socket at \(path) (errno \(code)). If running inside a sandbox, allowlist this socket path or set \(ControlSocketPath.envVarName) to a permitted path."
         case let .transportError(detail):
             return "Control socket error: \(detail)"
         case let .invalidResponse(detail):
@@ -69,6 +72,9 @@ public struct ControlClient: Sendable {
             let err = errno
             if err == ENOENT || err == ECONNREFUSED {
                 throw ControlClientError.appNotRunning(path)
+            }
+            if err == EPERM || err == EACCES {
+                throw ControlClientError.permissionDenied(path, err)
             }
             throw ControlClientError.transportError("\(String(cString: strerror(err))) (errno \(err))")
         }

@@ -157,16 +157,17 @@ cask "prorab" do
   desc "Native macOS Foreman Procfile GUI powered by libghostty-vt"
   homepage "https://github.com/${GITHUB_REPO}"
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
   depends_on arch: :arm64
 
   app "Prorab.app"
   binary "#{appdir}/Prorab.app/Contents/MacOS/prorab"
 
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Prorab.app"],
-                   must_succeed: false
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:         ["-dr", "com.apple.quarantine", "{{appdir}}/Prorab.app"],
+        must_succeed: false,
+        print_stderr: false
   end
 
   caveats <<~EOS

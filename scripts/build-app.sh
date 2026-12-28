@@ -6,7 +6,7 @@ set -euo pipefail
 #   ./scripts/build-app.sh [debug|release] [--universal] [extra swift build args...]
 #
 # Environment:
-#   VERSION    Override CFBundleShortVersionString (default: 0.3.0)
+#   VERSION    Override CFBundleShortVersionString (default: 0.3.1)
 #   UNIVERSAL  Set to 1 to build a universal (arm64 + x86_64) binary
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,7 +30,7 @@ if [[ "${UNIVERSAL_BUILD}" == "1" ]]; then
     EXTRA_SWIFTPM_ARGS=(--arch arm64 --arch x86_64 ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"})
 fi
 
-APP_VERSION="${VERSION:-0.3.0}"
+APP_VERSION="${VERSION:-0.3.1}"
 APP_VERSION="${APP_VERSION#v}"
 APP_DIR="${ROOT_DIR}/build/Prorab.app"
 CONTENTS_DIR="${APP_DIR}/Contents"
@@ -59,6 +59,32 @@ if [[ -f "${ROOT_DIR}/assets/AppIcon.icns" ]]; then
     cp "${ROOT_DIR}/assets/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 fi
 
+# Compile adaptive macOS 26+ Icon Composer bundle into Assets.car when Xcode actool is ready,
+# falling back to a prebuilt assets/Assets.car when present.
+if [[ -d "${ROOT_DIR}/assets/AppIcon.icon" ]] && command -v xcrun >/dev/null 2>&1 && xcrun --find actool >/dev/null 2>&1 && xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
+    ACTOOL_OUT="$(mktemp -d /tmp/prorab-actool.XXXXXX)"
+    if xcrun actool \
+        --compile "${ACTOOL_OUT}" \
+        --platform macosx \
+        --target-device mac \
+        --minimum-deployment-target 14.0 \
+        --app-icon AppIcon \
+        --output-partial-info-plist "${ACTOOL_OUT}/partial.plist" \
+        "${ROOT_DIR}/assets/AppIcon.icon" >/dev/null 2>&1 && [[ -f "${ACTOOL_OUT}/Assets.car" ]]
+    then
+        cp "${ACTOOL_OUT}/Assets.car" "${RESOURCES_DIR}/Assets.car"
+    fi
+    rm -rf "${ACTOOL_OUT}"
+fi
+if [[ ! -f "${RESOURCES_DIR}/Assets.car" && -f "${ROOT_DIR}/assets/Assets.car" ]]; then
+    cp "${ROOT_DIR}/assets/Assets.car" "${RESOURCES_DIR}/Assets.car"
+fi
+
+ICON_NAME_PLIST=""
+if [[ -f "${RESOURCES_DIR}/Assets.car" ]]; then
+    ICON_NAME_PLIST=$'\n    <key>CFBundleIconName</key>\n    <string>AppIcon</string>'
+fi
+
 cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -69,7 +95,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
     <key>CFBundleExecutable</key>
     <string>ProrabApp</string>
     <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
+    <string>AppIcon</string>${ICON_NAME_PLIST}
     <key>CFBundleIdentifier</key>
     <string>local.prorab.app</string>
     <key>CFBundleInfoDictionaryVersion</key>

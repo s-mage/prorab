@@ -4,7 +4,7 @@ Prorab is a native macOS Foreman GUI for running and monitoring `Procfile` proje
 
 ## Status
 
-Prorab is at `v0.3.0`. Core process execution, multi-pane interactive terminals, failure detection, PTY input-mode detection, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
+Prorab is at `v0.3.1`. Core process execution, multi-pane interactive terminals, failure detection, PTY input-mode detection, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
 
 ## Glossary
 

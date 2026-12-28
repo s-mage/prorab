@@ -1,0 +1,26 @@
+{
+  "fill" : "automatic",
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "image-name" : "wordmark.svg",
+          "name" : "wordmark"
+        },
+        {
+          "image-name" : "wedge.svg",
+          "name" : "wedge"
+        },
+        {
+          "image-name" : "handle.svg",
+          "name" : "handle"
+        }
+      ]
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}

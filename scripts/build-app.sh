@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds Prorab via Swift Package Manager and wraps it in a local ad-hoc signed .app bundle.
+# Builds Prorab (Apple Silicon / arm64) via Swift Package Manager and wraps it in a local ad-hoc signed .app bundle.
 # Usage:
-#   ./scripts/build-app.sh [debug|release] [--universal] [extra swift build args...]
+#   ./scripts/build-app.sh [debug|release] [extra swift build args...]
 #
 # Environment:
-#   VERSION    Override CFBundleShortVersionString (default: 0.3.1)
-#   UNIVERSAL  Set to 1 to build a universal (arm64 + x86_64) binary
+#   VERSION    Override CFBundleShortVersionString (default: ProrabInfo.version)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="debug"
@@ -16,21 +15,16 @@ if [[ $# -gt 0 && "${1}" != -* ]]; then
     shift
 fi
 
-UNIVERSAL_BUILD="${UNIVERSAL:-0}"
-EXTRA_SWIFTPM_ARGS=()
-for arg in "$@"; do
-    if [[ "${arg}" == "--universal" ]]; then
-        UNIVERSAL_BUILD="1"
-    else
-        EXTRA_SWIFTPM_ARGS+=("${arg}")
-    fi
-done
+EXTRA_SWIFTPM_ARGS=(--arch arm64 "$@")
 
-if [[ "${UNIVERSAL_BUILD}" == "1" ]]; then
-    EXTRA_SWIFTPM_ARGS=(--arch arm64 --arch x86_64 ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"})
+INFO_FILE="${ROOT_DIR}/Sources/ProrabCore/ProrabInfo.swift"
+DEFAULT_VERSION="$(sed -nE 's/^[[:space:]]*public[[:space:]]+static[[:space:]]+let[[:space:]]+version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "${INFO_FILE}" | head -n 1)"
+if [[ -z "${DEFAULT_VERSION}" ]]; then
+    echo "Error: could not read ProrabInfo.version from ${INFO_FILE}." >&2
+    exit 1
 fi
 
-APP_VERSION="${VERSION:-0.3.1}"
+APP_VERSION="${VERSION:-${DEFAULT_VERSION}}"
 APP_VERSION="${APP_VERSION#v}"
 APP_DIR="${ROOT_DIR}/build/Prorab.app"
 CONTENTS_DIR="${APP_DIR}/Contents"

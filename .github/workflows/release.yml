@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.2.0)'
-        required: true
+        description: 'Release tag (optional; defaults to v<ProrabInfo.version>)'
+        required: false
 
 permissions:
   contents: write
 
 jobs:
   release-macos:
-    name: Build & Publish macOS Universal Release
+    name: Build & Publish macOS Apple Silicon Release
     runs-on: macos-26
 
     steps:
@@ -22,10 +22,13 @@ jobs:
       - name: Resolve release tag
         id: meta
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.tag }}" ]]; then
             TAG="${{ inputs.tag }}"
-          else
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME}"
+          else
+            VER="$(sed -nE 's/^[[:space:]]*public[[:space:]]+static[[:space:]]+let[[:space:]]+version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' Sources/ProrabCore/ProrabInfo.swift | head -n 1)"
+            TAG="v${VER}"
           fi
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
@@ -35,7 +38,7 @@ jobs:
       - name: Run unit & integration tests
         run: swift test
 
-      - name: Build universal release (.dmg, .zip, SHA256SUMS)
+      - name: Build Apple Silicon release (.dmg, .zip, SHA256SUMS)
         run: bash ./scripts/release.sh "${{ steps.meta.outputs.tag }}"
 
       - name: Publish GitHub Release

@@ -9,7 +9,7 @@ set -euo pipefail
 #   5. Installs the portable agent SKILL.md into ~/.agents/skills/prorab/SKILL.md
 #
 # Usage:
-#   ./scripts/install.sh [--universal] [--no-skill]
+#   ./scripts/install.sh [--no-skill]
 #   BIN_DIR=/usr/local/bin ./scripts/install.sh
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,15 +20,12 @@ INSTALL_SKILL="1"
 
 for arg in "$@"; do
     case "${arg}" in
-        --universal)
-            BUILD_ARGS+=(--universal)
-            ;;
         --no-skill)
             INSTALL_SKILL="0"
             ;;
         *)
             echo "Unknown option: ${arg}" >&2
-            echo "Usage: ./scripts/install.sh [--universal] [--no-skill]" >&2
+            echo "Usage: ./scripts/install.sh [--no-skill]" >&2
             exit 2
             ;;
     esac

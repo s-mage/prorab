@@ -4,7 +4,7 @@ Prorab is a native macOS Foreman GUI for running and monitoring `Procfile` proje
 
 ## Status
 
-Prorab is at `v0.3.1`. Core process execution, multi-pane interactive terminals, failure detection, PTY input-mode detection, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
+Prorab is at `v0.4.0`. Core process execution, multi-pane interactive terminals, failure detection, PTY input-mode detection, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
 
 ## Glossary
 
@@ -15,7 +15,7 @@ Prorab is at `v0.3.1`. Core process execution, multi-pane interactive terminals,
 
 ## Architecture
 
-Prorab builds with Swift Package Manager and packages into an ad-hoc signed universal macOS app bundle. Core process management, `Procfile` parsing, terminal emulation, log writing, and the local control server live in a pure Swift library separate from the SwiftUI and AppKit shell.
+Prorab builds with Swift Package Manager and packages into an ad-hoc signed Apple Silicon macOS app bundle. Core process management, `Procfile` parsing, terminal emulation, log writing, and the local control server live in a pure Swift library separate from the SwiftUI and AppKit shell.
 
 Each Process Tab owns a real Unix PTY launched inside a fresh login shell and its own process group. Owning the PTY lets raw terminal output fan out to `libghostty-vt`, watcher error detectors, scrollback search, and ANSI-stripped rolling log files. Merging `stdout` and `stderr` inside a PTY preserves `isatty` for interactive debuggers like `binding.irb`, so reliable failure detection comes from exit codes, structured watcher output, and `OSC 7501` Program Status reports.
 
@@ -48,7 +48,7 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 - [x] User-only Unix domain socket control server inside the app exposing status, logs, and lifecycle actions.
 - [x] Bundled `prorab` CLI with working-directory project detection, `--json` output, `status`, `logs`, `start`, `stop`, `restart`, `reload`, `check`, and `skill`. See [docs/agent-integration.md](docs/agent-integration.md) and [skills/prorab/SKILL.md](skills/prorab/SKILL.md).
 - [x] Custom Constructivist logo, app icon, sharp geometric icon set, and single-pane empty state.
-- [x] Universal `arm64` and `x86_64` release packaging with `.dmg`, `.zip`, `SHA256SUMS`, local installer script, and GitHub Actions release workflow.
+- [x] Apple Silicon (`arm64`) release packaging with `.dmg`, `.zip`, `SHA256SUMS`, local installer script, and GitHub Actions release workflow.
 - [x] Find in terminal scrollback via `Cmd+F`, `Cmd+G`, and `Cmd+Shift+G` backed by `libghostty-vt` search, inline non-modal find bar, match counts, scroll-to-match, and active match highlighting.
 - [x] Automatic macOS Light and Dark appearance using Boring Tomorrow in light mode and the original `#1C1E26` and `#E6E8EE` colors with Ghostty default palette in dark mode, including live switching and `CSI ? 996 n` and mode `2031` color-scheme reporting.
 

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Locally tests, builds universal macOS release artifacts, publishes them to GitHub Releases,
+# Locally tests, builds Apple Silicon (arm64) macOS release artifacts, publishes them to GitHub Releases,
 # and updates the Casks/prorab.rb file in the Homebrew tap repo.
 #
 # Usage:
 #   ./scripts/publish-release.sh [vX.Y.Z] [--skip-tests] [--skip-tap] [--allow-dirty]
 #
-# When no tag is passed, uses the latest `v*` git tag (sorted by version).
+# When no tag is passed, derives v<version> from Sources/ProrabCore/ProrabInfo.swift
+# and creates/pushes the git tag automatically.
 #
 # Environment:
 #   HOMEBREW_TAP_REPO  Git URL for your tap repo (default: git@github.com:s-mage/homebrew-tap.git)
@@ -44,20 +45,29 @@ done
 
 cd "${ROOT_DIR}"
 
+INFO_FILE="${ROOT_DIR}/Sources/ProrabCore/ProrabInfo.swift"
+INFO_VERSION="$(sed -nE 's/^[[:space:]]*public[[:space:]]+static[[:space:]]+let[[:space:]]+version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "${INFO_FILE}" | head -n 1)"
+if [[ -z "${INFO_VERSION}" ]]; then
+    echo "Error: could not read ProrabInfo.version from ${INFO_FILE}." >&2
+    exit 1
+fi
+
 if [[ -z "${TAG}" ]]; then
-    TAG="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
-    if [[ -z "${TAG}" ]]; then
-        echo "Error: no 'v*' git tags found. Pass an explicit tag (e.g. $0 v0.2.0)." >&2
-        exit 2
-    fi
-    echo "==> Using latest git tag: ${TAG}"
+    TAG="v${INFO_VERSION}"
+    echo "==> Using version from ProrabInfo.swift: ${TAG}"
 fi
 
 if [[ "${TAG}" != v* ]]; then
-    echo "Error: release tag must start with 'v' (e.g. v0.2.0), got '${TAG}'." >&2
+    echo "Error: release tag must start with 'v' (e.g. v${INFO_VERSION}), got '${TAG}'." >&2
     exit 2
 fi
 VERSION="${TAG#v}"
+
+if [[ "${VERSION}" != "${INFO_VERSION}" ]]; then
+    echo "Error: release tag '${TAG}' does not match ProrabInfo.version ('${INFO_VERSION}') in ${INFO_FILE}." >&2
+    echo "Update ProrabInfo.version first, commit, and re-run." >&2
+    exit 2
+fi
 
 if ! command -v gh >/dev/null 2>&1; then
     echo "Error: GitHub CLI ('gh') is required. Install with: brew install gh" >&2
@@ -77,10 +87,10 @@ if [[ "${SKIP_TESTS}" != "1" ]]; then
     swift test
 fi
 
-echo "==> Building universal release artifacts for ${TAG}..."
+echo "==> Building Apple Silicon (arm64) release artifacts for ${TAG}..."
 "${ROOT_DIR}/scripts/release.sh" "${TAG}"
 
-BASE_NAME="Prorab-${TAG}-macos-universal"
+BASE_NAME="Prorab-${TAG}-macos-arm64"
 DMG_PATH="${ROOT_DIR}/dist/${BASE_NAME}.dmg"
 ZIP_PATH="${ROOT_DIR}/dist/${BASE_NAME}.zip"
 SUMS_PATH="${ROOT_DIR}/dist/SHA256SUMS"
@@ -136,12 +146,13 @@ cask "prorab" do
   version "${VERSION}"
   sha256 "${ZIP_SHA256}"
 
-  url "https://github.com/${GITHUB_REPO}/releases/download/v#{version}/Prorab-v#{version}-macos-universal.zip"
+  url "https://github.com/${GITHUB_REPO}/releases/download/v#{version}/Prorab-v#{version}-macos-arm64.zip"
   name "Prorab"
   desc "Native macOS Foreman Procfile GUI powered by libghostty-vt"
   homepage "https://github.com/${GITHUB_REPO}"
 
   depends_on macos: ">= :sonoma"
+  depends_on arch: :arm64
 
   app "Prorab.app"
   binary "#{appdir}/Prorab.app/Contents/MacOS/prorab"

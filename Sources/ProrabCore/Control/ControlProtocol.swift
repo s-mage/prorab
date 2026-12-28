@@ -22,10 +22,17 @@ public enum ControlSocketPath {
             .appendingPathComponent("control.sock", isDirectory: false)
     }
 
-    /// Resolves `PRORAB_SOCKET` when set and non-empty, otherwise falls back to `defaultURL`.
+    /// Resolves `--socket <path>` (if provided in `arguments`), then `PRORAB_SOCKET`, otherwise `defaultURL`.
     public static func resolvedURL(
+        arguments: [String] = CommandLine.arguments,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
+        if let idx = arguments.firstIndex(of: "--socket"), idx + 1 < arguments.count {
+            let raw = arguments[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.isEmpty {
+                return URL(fileURLWithPath: NSString(string: raw).expandingTildeInPath)
+            }
+        }
         if let raw = environment[envVarName]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !raw.isEmpty
         {

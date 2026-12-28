@@ -321,10 +321,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var onWillTerminate: (@MainActor () -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Ensure a normal macOS window with Dock icon and keyboard focus when launched from CLI or Finder.
+        // Ensure a normal macOS window with Dock icon when launched from CLI or Finder.
+        // Skip stealing focus when auto-launched in the background (`open -g ... --args --background`).
         // https://developer.apple.com/documentation/appkit/nsapplication/setactivationpolicy(_:)
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
+        let launchInBackground = CommandLine.arguments.contains("--background")
+            || ProcessInfo.processInfo.environment["PRORAB_BACKGROUND"] == "1"
+        if !launchInBackground {
+            NSApp.activate()
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

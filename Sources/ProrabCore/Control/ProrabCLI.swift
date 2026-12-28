@@ -33,6 +33,8 @@ public enum ProrabCLIRunner {
     Common options:
       -p, --project <name|path>           Target a specific project (defaults to matching cwd)
       -a, --all                           Target all registered projects
+      --launch                            Launch Prorab.app in the background if not running
+      --no-launch                         Do not auto-launch Prorab.app (default auto-launches on start/restart/reload)
       --json                              Emit machine-readable JSON
       --socket <path>                     Override control socket path (or PRORAB_SOCKET env var;
                                           default: ~/Library/Application Support/Prorab/control.sock)
@@ -50,11 +52,15 @@ public enum ProrabCLIRunner {
       3  Prorab.app is not running
     """
 
+    public typealias AppLauncher = @Sendable (_ socketURL: URL) throws -> Void
+
     public static func run(
         arguments: [String],
         cwd: String = FileManager.default.currentDirectoryPath,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        defaultSocketURL: URL = ControlSocketPath.defaultURL
+        defaultSocketURL: URL = ControlSocketPath.defaultURL,
+        appLauncher: AppLauncher? = nil,
+        launchTimeoutSeconds: Double = 5.0
     ) -> CLIResult {
         guard let first = arguments.first else {
             return CLIResult(exitCode: 2, stderr: usageText + "\n")
@@ -82,10 +88,17 @@ public enum ProrabCLIRunner {
         }
 
         let client = ControlClient(socketURL: parsed.socketURL)
+        let clientTimeout = max(10.0, (parsed.request.waitSeconds ?? 0) + 10.0)
         let response: ControlResponse
         do {
-            let clientTimeout = max(10.0, (parsed.request.waitSeconds ?? 0) + 10.0)
-            response = try client.send(parsed.request, timeoutSeconds: clientTimeout)
+            response = try sendWithOptionalLaunch(
+                client: client,
+                request: parsed.request,
+                timeoutSeconds: clientTimeout,
+                shouldLaunch: parsed.shouldLaunch,
+                appLauncher: appLauncher ?? launchAppInBackground,
+                launchTimeoutSeconds: launchTimeoutSeconds
+            )
         } catch let error as ControlClientError {
             if case .appNotRunning = error {
                 if parsed.jsonOutput {
@@ -100,6 +113,10 @@ public enum ProrabCLIRunner {
             }
             return CLIResult(exitCode: 1, stderr: "\(error.localizedDescription)\n")
         } catch {
+            if parsed.jsonOutput {
+                let payload = ControlResponse.failure(error.localizedDescription)
+                return CLIResult(exitCode: 1, stdout: encodeJSON(payload) + "\n")
+            }
             return CLIResult(exitCode: 1, stderr: "\(error.localizedDescription)\n")
         }
 
@@ -194,6 +211,99 @@ public enum ProrabCLIRunner {
         }
     }
 
+    // MARK: - Background App Launch
+
+    private static func sendWithOptionalLaunch(
+        client: ControlClient,
+        request: ControlRequest,
+        timeoutSeconds: Double,
+        shouldLaunch: Bool,
+        appLauncher: AppLauncher,
+        launchTimeoutSeconds: Double
+    ) throws -> ControlResponse {
+        do {
+            return try client.send(request, timeoutSeconds: timeoutSeconds)
+        } catch ControlClientError.appNotRunning {
+            guard shouldLaunch else {
+                throw ControlClientError.appNotRunning(client.socketURL.path)
+            }
+        }
+
+        do {
+            try appLauncher(client.socketURL)
+        } catch {
+            throw ControlClientError.appNotRunning(
+                "\(client.socketURL.path) — failed to launch \(ProrabInfo.appName).app: \(error.localizedDescription)"
+            )
+        }
+
+        let deadline = Date().addingTimeInterval(max(0.1, launchTimeoutSeconds))
+        while Date() < deadline {
+            usleep(100_000)
+            do {
+                return try client.send(request, timeoutSeconds: timeoutSeconds)
+            } catch ControlClientError.appNotRunning {
+                continue
+            }
+        }
+
+        throw ControlClientError.appNotRunning(client.socketURL.path)
+    }
+
+    /// Launches `Prorab.app` in the background (`open -g`) without stealing window focus.
+    /// Prefers the enclosing `.app` bundle when `prorab` is invoked from inside `Prorab.app/Contents/MacOS/prorab`.
+    public static func launchAppInBackground(socketURL: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+
+        var args = ["-g"]
+        if let bundleURL = enclosingAppBundleURL(executablePath: CommandLine.arguments.first) {
+            args += ["-a", bundleURL.path]
+        } else {
+            args += ["-a", ProrabInfo.appName]
+        }
+
+        args += ["--args", "--background"]
+        if socketURL.standardizedFileURL != ControlSocketPath.defaultURL.standardizedFileURL {
+            args += ["--socket", socketURL.path]
+        }
+
+        process.arguments = args
+        let stderrPipe = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = stderrPipe
+
+        try process.run()
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0 else {
+            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            let errText = String(decoding: errData, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = errText.isEmpty ? "open exited with status \(process.terminationStatus)" : errText
+            throw NSError(
+                domain: "ProrabCLI",
+                code: Int(process.terminationStatus),
+                userInfo: [NSLocalizedDescriptionKey: message]
+            )
+        }
+    }
+
+    static func enclosingAppBundleURL(executablePath: String?) -> URL? {
+        guard let executablePath, !executablePath.isEmpty else { return nil }
+        let resolved = URL(fileURLWithPath: executablePath).resolvingSymlinksInPath()
+        let macOSDir = resolved.deletingLastPathComponent()
+        let contentsDir = macOSDir.deletingLastPathComponent()
+        let bundleDir = contentsDir.deletingLastPathComponent()
+        guard macOSDir.lastPathComponent == "MacOS",
+              contentsDir.lastPathComponent == "Contents",
+              bundleDir.pathExtension == "app"
+        else {
+            return nil
+        }
+        return bundleDir
+    }
+
     // MARK: - Argument Parsing
 
     private struct ParseError: Error {
@@ -205,6 +315,7 @@ public enum ProrabCLIRunner {
         let socketURL: URL
         let jsonOutput: Bool
         let pathOnly: Bool
+        let shouldLaunch: Bool
     }
 
     private static func parse(
@@ -242,6 +353,7 @@ public enum ProrabCLIRunner {
         var jsonOutput = false
         var errorsOnly = false
         var pathOnly = false
+        var launchFlag: Bool?
         var lines: Int?
         var waitSeconds: Double?
         var socketOverride: String?
@@ -263,6 +375,18 @@ public enum ProrabCLIRunner {
 
             case "--json":
                 jsonOutput = true
+
+            case "--launch":
+                if launchFlag == false {
+                    throw ParseError(message: "Cannot pass both --launch and --no-launch.")
+                }
+                launchFlag = true
+
+            case "--no-launch":
+                if launchFlag == true {
+                    throw ParseError(message: "Cannot pass both --launch and --no-launch.")
+                }
+                launchFlag = false
 
             case "--errors":
                 guard method == .logs else {
@@ -368,11 +492,15 @@ public enum ProrabCLIRunner {
             waitSeconds: waitSeconds
         )
 
+        let defaultAutoLaunch = (method == .start || method == .restart || method == .reload)
+        let shouldLaunch = launchFlag ?? defaultAutoLaunch
+
         return ParsedInvocation(
             request: request,
             socketURL: socketURL,
             jsonOutput: jsonOutput,
-            pathOnly: pathOnly
+            pathOnly: pathOnly,
+            shouldLaunch: shouldLaunch
         )
     }
 

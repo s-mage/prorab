@@ -459,11 +459,23 @@ struct ProrabCLITests {
 
     @Test("Resolves PRORAB_SOCKET env override, formats uptime, and sanitizes CR lines")
     func socketEnvUptimeAndSanitizeHelpers() {
-        let envSocket = ControlSocketPath.resolvedURL(environment: ["PRORAB_SOCKET": "/tmp/custom-prorab.sock"])
+        let envSocket = ControlSocketPath.resolvedURL(arguments: [], environment: ["PRORAB_SOCKET": "/tmp/custom-prorab.sock"])
         #expect(envSocket.path == "/tmp/custom-prorab.sock")
 
-        let defaultResolved = ControlSocketPath.resolvedURL(environment: [:])
+        let argSocket = ControlSocketPath.resolvedURL(
+            arguments: ["ProrabApp", "--background", "--socket", "/tmp/arg-prorab.sock"],
+            environment: ["PRORAB_SOCKET": "/tmp/custom-prorab.sock"]
+        )
+        #expect(argSocket.path == "/tmp/arg-prorab.sock")
+
+        let defaultResolved = ControlSocketPath.resolvedURL(arguments: [], environment: [:])
         #expect(defaultResolved == ControlSocketPath.defaultURL)
+
+        let bundleURL = ProrabCLIRunner.enclosingAppBundleURL(
+            executablePath: "/Applications/Prorab.app/Contents/MacOS/prorab"
+        )
+        #expect(bundleURL?.path == "/Applications/Prorab.app")
+        #expect(ProrabCLIRunner.enclosingAppBundleURL(executablePath: "/usr/local/bin/prorab") == nil)
 
         #expect(ProrabCLIRunner.formatUptime(0) == "0s")
         #expect(ProrabCLIRunner.formatUptime(45) == "45s")
@@ -475,5 +487,124 @@ struct ProrabCLITests {
         #expect(ControlServer.sanitizeLine("hello\r") == "hello")
         #expect(ControlServer.sanitizeLine("10%\r50%\r100%\r") == "100%")
         #expect(ControlServer.sanitizeMultilineText("a\r\nb\r\n") == "a\nb\n")
+    }
+
+    @Test("Auto-launches Prorab.app on start/restart/reload, supports --launch and --no-launch")
+    func autoLaunchAndLaunchFlags() async throws {
+        let shortID = UUID().uuidString.prefix(8)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prorab-launch-\(shortID)", isDirectory: true)
+        let projectDir = tempDir.appendingPathComponent("launch-app", isDirectory: true)
+        let logsDir = tempDir.appendingPathComponent("logs", isDirectory: true)
+        let socketURL = URL(fileURLWithPath: "/tmp/prorab-launch-\(shortID).sock")
+
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        defer {
+            _ = unlink(socketURL.path)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let procfileURL = projectDir.appendingPathComponent("Procfile.dev")
+        try "web: echo '* Listening on http://127.0.0.1:3000'; sleep 10\n"
+            .write(to: procfileURL, atomically: true, encoding: .utf8)
+
+        // Conflicting flags -> exit 2
+        let conflict = ProrabCLIRunner.run(
+            arguments: ["status", "--launch", "--no-launch"],
+            defaultSocketURL: socketURL
+        )
+        #expect(conflict.exitCode == 2)
+
+        final class LaunchCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() {
+                lock.lock()
+                value += 1
+                lock.unlock()
+            }
+            var count: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+        }
+
+        // `status` without `--launch` does NOT launch and exits 3
+        let statusCounter = LaunchCounter()
+        let plainStatus = ProrabCLIRunner.run(
+            arguments: ["status"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL,
+            appLauncher: { _ in statusCounter.increment() },
+            launchTimeoutSeconds: 0.5
+        )
+        #expect(plainStatus.exitCode == 3)
+        #expect(statusCounter.count == 0)
+
+        // `start --no-launch` does NOT launch and exits 3
+        let noLaunchCounter = LaunchCounter()
+        let noLaunchStart = ProrabCLIRunner.run(
+            arguments: ["start", "Procfile.dev", "--no-launch"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL,
+            appLauncher: { _ in noLaunchCounter.increment() },
+            launchTimeoutSeconds: 0.5
+        )
+        #expect(noLaunchStart.exitCode == 3)
+        #expect(noLaunchCounter.count == 0)
+
+        // `start Procfile.dev --wait 3s` auto-launches when socket is absent and waits for it to bind
+        let workspace = await MainActor.run {
+            WorkspaceState(spawnsProcesses: true, shell: "/bin/sh", logsDirectory: logsDir)
+        }
+        let server = ControlServer(workspace: workspace, socketURL: socketURL)
+        defer {
+            server.stop()
+            Task { @MainActor in
+                workspace.stopAllProcessesSynchronously()
+            }
+        }
+
+        let startCounter = LaunchCounter()
+        let autoStart = ProrabCLIRunner.run(
+            arguments: ["start", "Procfile.dev", "--wait", "3s"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL,
+            appLauncher: { _ in
+                startCounter.increment()
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(150)) {
+                    try? server.start()
+                }
+            },
+            launchTimeoutSeconds: 3.0
+        )
+        #expect(startCounter.count == 1)
+        #expect(autoStart.exitCode == 0)
+        #expect(autoStart.stdout.contains("launch-app"))
+        #expect(autoStart.stdout.contains("web"))
+
+        // Stop server and verify `status --launch` launches and succeeds
+        server.stop()
+        let statusLaunchCounter = LaunchCounter()
+        let launchedStatus = ProrabCLIRunner.run(
+            arguments: ["status", "--launch"],
+            cwd: projectDir.path,
+            defaultSocketURL: socketURL,
+            appLauncher: { _ in
+                statusLaunchCounter.increment()
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(150)) {
+                    try? server.start()
+                }
+            },
+            launchTimeoutSeconds: 3.0
+        )
+        #expect(statusLaunchCounter.count == 1)
+        #expect(launchedStatus.exitCode == 0)
+        #expect(launchedStatus.stdout.contains("launch-app"))
+
+        await MainActor.run {
+            workspace.stopAllProcessesSynchronously()
+        }
     }
 }

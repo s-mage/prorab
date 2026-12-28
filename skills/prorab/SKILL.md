@@ -9,16 +9,16 @@ Use the `prorab` CLI whenever working in a project whose development processes (
 
 ## Core Rules
 
-1. **Inspect before spawning.** Run `prorab status` before starting a dev server, worker, or file watcher (`rails s`, `bin/dev`, `foreman`, `sidekiq`, `tsc --watch`, `esbuild --watch`). `prorab status` includes PID, detected listening ports, and uptime. If Prorab already manages it, **do not** kill it or spawn a duplicate copy inside your own shell.
+1. **Inspect before spawning.** Run `prorab status` before starting a dev server, worker, or file watcher (`rails s`, `bin/dev`, `foreman`, `sidekiq`, `tsc --watch`, `esbuild --watch`). `prorab status` includes PID, detected listening ports, and uptime. If Prorab manages the project, never use raw `kill`/`pkill` or spawn duplicate servers inside your own shell — control them through `prorab`.
 2. **Debug via Prorab logs.** Read clean, ANSI- and CR-stripped errors and logs with `prorab logs --errors` (all errors in the current project), `prorab logs <process> --errors`, or `prorab logs <process...> -n 100` instead of grepping raw terminals or restarting servers blindly.
-3. **Restart cleanly after changes.** After updating dependencies (`Gemfile`, `package.json`), running migrations, changing environment/config, or editing a `Procfile`, restart through Prorab (`prorab restart web tg --wait 5s` for multiple processes in parallel, or `prorab reload --wait 5s`). `--wait` returns early as soon as processes bind their ports, finish watcher builds, or report readiness/errors.
+3. **Start, stop, and restart freely through Prorab.** Do not hesitate to run `prorab start`, `prorab stop`, `prorab restart`, or `prorab reload` whenever the task needs it (after updating `Gemfile`/`package.json`, running migrations, changing config/env, editing a `Procfile`, or starting a stopped stack). Use `prorab restart web tg --wait 5s` to restart multiple processes in parallel; `--wait` returns early as soon as processes bind their ports, finish watcher builds, or report readiness/errors.
 4. **Verify before finishing.** Run `prorab check --wait 3s` before concluding a task to verify there are no watcher compilation errors (`ERR[n]`), crashed processes (`EXITED[code]`), or OSC 7501 `error`/`blocked` states.
 5. **Respect human-attention prompts.** If a process reports `ALLOW`, `ASK`, `AUTH`, or `INPUT` (OSC 7501 `blocked`), report the process name and prompt message to the user so they can approve or respond in Prorab.
-6. **Graceful fallback.** If `prorab` exits with code `3` (`Prorab.app is not running`), fall back to normal project workflows — never start `Prorab.app` unexpectedly unless the user asked.
+6. **Auto-launch when Prorab.app is closed.** `prorab start`, `prorab restart`, and `prorab reload` automatically launch `Prorab.app` in the background (without stealing window focus) and wait for its control socket; pass `--launch` on any other command (e.g., `prorab status --launch`) to do the same. Only fall back to ad-hoc shell workflows if launching `Prorab.app` itself fails with exit code `3` (e.g., `Prorab.app` is not installed).
 
 ## Quick Command Reference
 
-All commands auto-match the project from your current working directory (override with `-p/--project <name|path>` or `-a/--all`; add `--json` for structured output):
+All commands auto-match the project from your current working directory (override with `-p/--project <name|path>` or `-a/--all`; add `--json` for structured output; pass `--launch` / `--no-launch` to control background launching of `Prorab.app`):
 
 ```sh
 # 1. See what is running (with PID, listening port, uptime), errored, or waiting on input
@@ -32,7 +32,7 @@ prorab logs js --errors                  # error excerpt for one process
 prorab logs web tg -n 50                 # recent logs for multiple processes
 prorab logs web --path                   # rolling log file path
 
-# 3. Start, stop, restart, or reload Procfile processes
+# 3. Start, stop, restart, or reload Procfile processes (auto-launches Prorab.app in background if closed)
 prorab start ./Procfile.dev --wait 5s    # registers Procfile if needed and starts it
 prorab restart web tg --wait 5s          # restarts multiple processes in parallel and returns early on readiness
 prorab restart ./Procfile.dev --wait 5s  # re-reads Procfile and restarts project

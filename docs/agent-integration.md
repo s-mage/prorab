@@ -46,9 +46,9 @@ If you prefer a short project instruction in a repository's `AGENTS.md` or `CLAU
 
 ```markdown
 ## Local Dev Processes (Prorab)
-- This repo's dev servers and watchers run in Prorab. Run `prorab status` before starting any dev server or watcher — never spawn duplicate `rails s`, `sidekiq`, `tsc --watch`, or `esbuild --watch` processes.
+- This repo's dev servers and watchers run in Prorab. Run `prorab status` before starting any dev server or watcher — never use raw `kill`/`pkill` or spawn duplicate `rails s`, `sidekiq`, `tsc --watch`, or `esbuild --watch` processes.
 - Inspect failures with `prorab logs --errors`, `prorab logs <process> --errors`, or `prorab logs <process...> -n 100`.
-- After dependency, migration, or `Procfile` changes, run `prorab restart <process...> --wait 5s` or `prorab reload --wait 5s`.
+- Start, stop, or restart processes freely through `prorab` (`prorab start ./Procfile.dev --wait 5s`, `prorab restart <process...> --wait 5s`, `prorab reload --wait 5s`, `prorab stop <process...>`). `start`, `restart`, and `reload` automatically launch `Prorab.app` in the background if it is closed.
 - Before finishing a task, run `prorab check --wait 3s` to verify all running processes are healthy.
 ```
 

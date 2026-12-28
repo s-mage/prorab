@@ -32,41 +32,56 @@ BASE_NAME="Prorab-${TAG}-macos-arm64"
 ZIP_PATH="${DIST_DIR}/${BASE_NAME}.zip"
 DMG_PATH="${DIST_DIR}/${BASE_NAME}.dmg"
 
+run_quiet() {
+    local output
+    if ! output="$("$@" 2>&1)"; then
+        printf '%s\n' "${output}" >&2
+        return 1
+    fi
+}
+
+verify_arm64() {
+    local bin="$1"
+    local archs
+    archs="$(lipo -archs "${bin}")"
+    if [[ "${archs}" != "arm64" ]]; then
+        echo "Error: expected arm64 binary at ${bin}, got '${archs}'." >&2
+        exit 1
+    fi
+}
+
 cd "${ROOT_DIR}"
 "${ROOT_DIR}/scripts/fetch-libghostty.sh"
-VERSION="${VERSION}" "${ROOT_DIR}/scripts/build-app.sh" release
+PRORAB_QUIET=1 VERSION="${VERSION}" "${ROOT_DIR}/scripts/build-app.sh" release
 
-echo "Verifying arm64 binaries and code signature..."
-lipo -archs "${APP_BUNDLE}/Contents/MacOS/ProrabApp"
-lipo -archs "${APP_BUNDLE}/Contents/MacOS/prorab"
-codesign --verify --deep --strict "${APP_BUNDLE}"
+verify_arm64 "${APP_BUNDLE}/Contents/MacOS/ProrabApp"
+verify_arm64 "${APP_BUNDLE}/Contents/MacOS/prorab"
+run_quiet codesign --verify --deep --strict "${APP_BUNDLE}"
 
 rm -rf "${DIST_DIR}"
 mkdir -p "${DIST_DIR}"
 
-echo "Creating ${ZIP_PATH}..."
-ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+run_quiet ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
 
 DMG_STAGE="$(mktemp -d /tmp/prorab-dmg.XXXXXX)"
 trap 'rm -rf "${DMG_STAGE}"' EXIT
 ditto "${APP_BUNDLE}" "${DMG_STAGE}/Prorab.app"
 ln -s /Applications "${DMG_STAGE}/Applications"
 
-echo "Creating ${DMG_PATH}..."
 rm -f "${DMG_PATH}"
 if diskutil image create from --help 2>&1 | grep -q -- '--volumeName'; then
-    diskutil image create from \
+    run_quiet diskutil image create from \
         --volumeName "Prorab ${TAG}" \
         --format UDZO \
         "${DMG_STAGE}" \
-        "${DMG_PATH}" >/dev/null
+        "${DMG_PATH}"
 else
-    hdiutil create \
+    run_quiet hdiutil create \
         -volname "Prorab ${TAG}" \
         -srcfolder "${DMG_STAGE}" \
         -ov \
         -format UDZO \
-        "${DMG_PATH}" >/dev/null
+        "${DMG_PATH}"
 fi
 
 (
@@ -74,7 +89,8 @@ fi
     shasum -a 256 "${BASE_NAME}.dmg" "${BASE_NAME}.zip" > SHA256SUMS
 )
 
-echo ""
-echo "Release artifacts ready in ${DIST_DIR}:"
-ls -lh "${DIST_DIR}"
-cat "${DIST_DIR}/SHA256SUMS"
+for artifact in "${BASE_NAME}.dmg" "${BASE_NAME}.zip"; do
+    size="$(ls -lh "${DIST_DIR}/${artifact}" | awk '{print $5}')"
+    sha="$(awk -v f="${artifact}" '$2 == f { print $1 }' "${DIST_DIR}/SHA256SUMS")"
+    printf '%s  %s  %s\n' "${artifact}" "${size}" "${sha}"
+done

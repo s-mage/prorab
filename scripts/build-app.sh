@@ -6,7 +6,8 @@ set -euo pipefail
 #   ./scripts/build-app.sh [debug|release] [extra swift build args...]
 #
 # Environment:
-#   VERSION    Override CFBundleShortVersionString (default: ProrabInfo.version)
+#   VERSION       Override CFBundleShortVersionString (default: ProrabInfo.version)
+#   PRORAB_QUIET  Set to 1 to suppress the final artifact line when invoked by another script
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="debug"
@@ -38,7 +39,7 @@ if [[ ! -d "${ROOT_DIR}/Vendor/ghostty-vt.xcframework" ]]; then
 fi
 
 swift build -c "${CONFIG}" ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"}
-BIN_DIR="$(swift build -c "${CONFIG}" ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"} --show-bin-path)"
+BIN_DIR="$(swift build -c "${CONFIG}" ${EXTRA_SWIFTPM_ARGS[@]+"${EXTRA_SWIFTPM_ARGS[@]}"} --show-bin-path 2>/dev/null)"
 APP_BIN="${BIN_DIR}/ProrabApp"
 CLI_BIN="${BIN_DIR}/prorab"
 
@@ -114,7 +115,12 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - --deep "${APP_DIR}"
+if ! SIGN_OUT="$(codesign --force --sign - --deep "${APP_DIR}" 2>&1)"; then
+    printf '%s\n' "${SIGN_OUT}" >&2
+    exit 1
+fi
 touch "${APP_DIR}"
-echo "Built app: ${APP_DIR} (v${APP_VERSION})"
-echo "Bundled CLI: ${MACOS_DIR}/prorab"
+
+if [[ "${PRORAB_QUIET:-0}" != "1" ]]; then
+    echo "build/Prorab.app (v${APP_VERSION})"
+fi

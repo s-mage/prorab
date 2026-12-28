@@ -15,12 +15,13 @@ fi
 
 mkdir -p "${TARGET_DIR}"
 ln -sf "${CLI_BIN}" "${TARGET_DIR}/prorab"
-echo "Installed symlink: ${TARGET_DIR}/prorab -> ${CLI_BIN}"
+echo "${TARGET_DIR}/prorab -> ${CLI_BIN}"
 
 case ":${PATH}:" in
     *":${TARGET_DIR}:"*) ;;
     *)
-        echo "Note: ${TARGET_DIR} is not on your PATH. Add it to ~/.zshrc:"
+        echo ""
+        echo "Add ${TARGET_DIR} to PATH in ~/.zshrc:"
         echo "  export PATH=\"${TARGET_DIR}:\$PATH\""
         ;;
 esac

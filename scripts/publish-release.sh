@@ -43,6 +43,14 @@ for arg in "$@"; do
     esac
 done
 
+run_quiet() {
+    local output
+    if ! output="$("$@" 2>&1)"; then
+        printf '%s\n' "${output}" >&2
+        return 1
+    fi
+}
+
 cd "${ROOT_DIR}"
 
 INFO_FILE="${ROOT_DIR}/Sources/ProrabCore/ProrabInfo.swift"
@@ -54,7 +62,6 @@ fi
 
 if [[ -z "${TAG}" ]]; then
     TAG="v${INFO_VERSION}"
-    echo "==> Using version from ProrabInfo.swift: ${TAG}"
 fi
 
 if [[ "${TAG}" != v* ]]; then
@@ -79,16 +86,18 @@ if [[ "${ALLOW_DIRTY}" != "1" ]] && [[ -n "$(git status --porcelain)" ]]; then
     exit 1
 fi
 
-echo "==> Checking GitHub CLI authentication..."
-gh auth status >/dev/null
+run_quiet gh auth status
+
+echo "Prorab ${TAG}"
+echo ""
 
 if [[ "${SKIP_TESTS}" != "1" ]]; then
-    echo "==> Running swift test..."
-    swift test
+    "${ROOT_DIR}/scripts/test.sh"
+    echo ""
 fi
 
-echo "==> Building Apple Silicon (arm64) release artifacts for ${TAG}..."
 "${ROOT_DIR}/scripts/release.sh" "${TAG}"
+echo ""
 
 BASE_NAME="Prorab-${TAG}-macos-arm64"
 DMG_PATH="${ROOT_DIR}/dist/${BASE_NAME}.dmg"
@@ -101,23 +110,21 @@ if [[ -z "${ZIP_SHA256}" ]]; then
     exit 1
 fi
 
-echo "==> Ensuring git tag ${TAG} is created and pushed..."
 if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
     git tag -a "${TAG}" -m "Prorab ${TAG}"
 fi
-git push origin HEAD
-git push origin "${TAG}"
+run_quiet git push origin HEAD
+run_quiet git push origin "${TAG}"
 
-echo "==> Publishing GitHub Release ${TAG} on ${GITHUB_REPO}..."
 if gh release view "${TAG}" --repo "${GITHUB_REPO}" >/dev/null 2>&1; then
-    gh release upload "${TAG}" \
+    run_quiet gh release upload "${TAG}" \
         "${DMG_PATH}" \
         "${ZIP_PATH}" \
         "${SUMS_PATH}" \
         --repo "${GITHUB_REPO}" \
         --clobber
 else
-    gh release create "${TAG}" \
+    run_quiet gh release create "${TAG}" \
         "${DMG_PATH}" \
         "${ZIP_PATH}" \
         "${SUMS_PATH}" \
@@ -127,12 +134,11 @@ else
 fi
 
 if [[ "${SKIP_TAP}" != "1" ]]; then
-    echo "==> Updating Homebrew tap (${HOMEBREW_TAP_REPO})..."
     TAP_DIR="$(mktemp -d /tmp/prorab-homebrew-tap.XXXXXX)"
     trap 'rm -rf "${TAP_DIR}"' EXIT
 
-    if ! git clone "${HOMEBREW_TAP_REPO}" "${TAP_DIR}"; then
-        echo "" >&2
+    if ! CLONE_OUT="$(git clone "${HOMEBREW_TAP_REPO}" "${TAP_DIR}" 2>&1)"; then
+        printf '%s\n' "${CLONE_OUT}" >&2
         echo "Could not clone ${HOMEBREW_TAP_REPO}." >&2
         echo "If you have not created the tap repo yet, run:" >&2
         echo "  gh repo create s-mage/homebrew-tap --public --description 'Homebrew tap for s-mage projects'" >&2
@@ -178,19 +184,14 @@ RUBY
     (
         cd "${TAP_DIR}"
         git add Casks/prorab.rb
-        if git diff --cached --quiet; then
-            echo "Homebrew cask already up to date at v${VERSION}."
-        else
-            git commit -m "prorab ${VERSION}"
-            git push origin HEAD
-            echo "Pushed Casks/prorab.rb (${VERSION}, sha256=${ZIP_SHA256})."
+        if ! git diff --cached --quiet; then
+            run_quiet git commit -m "prorab ${VERSION}"
+            run_quiet git push origin HEAD
         fi
     )
 fi
 
-echo ""
-echo "Done! Released Prorab ${TAG}:"
-echo "  GitHub:   https://github.com/${GITHUB_REPO}/releases/tag/${TAG}"
+echo "https://github.com/${GITHUB_REPO}/releases/tag/${TAG}"
 if [[ "${SKIP_TAP}" != "1" ]]; then
-    echo "  Homebrew: brew install --cask s-mage/tap/prorab"
+    echo "brew install --cask s-mage/tap/prorab"
 fi

@@ -33,9 +33,8 @@ done
 
 cd "${ROOT_DIR}"
 "${ROOT_DIR}/scripts/fetch-libghostty.sh"
-"${ROOT_DIR}/scripts/build-app.sh" "${BUILD_ARGS[@]}"
+PRORAB_QUIET=1 "${ROOT_DIR}/scripts/build-app.sh" "${BUILD_ARGS[@]}"
 
-echo "Installing ${APP_DEST}..."
 rm -rf "${APP_DEST}"
 ditto "${ROOT_DIR}/build/Prorab.app" "${APP_DEST}"
 touch "${APP_DEST}"
@@ -43,20 +42,20 @@ touch "${APP_DEST}"
 CLI_BIN="${APP_DEST}/Contents/MacOS/prorab"
 mkdir -p "${BIN_DIR}"
 ln -sf "${CLI_BIN}" "${BIN_DIR}/prorab"
-echo "Installed CLI symlink: ${BIN_DIR}/prorab -> ${CLI_BIN}"
+
+echo "${APP_DEST}"
+echo "${BIN_DIR}/prorab"
 
 if [[ "${INSTALL_SKILL}" == "1" ]]; then
-    "${CLI_BIN}" skill --install
+    "${CLI_BIN}" skill --install >/dev/null
+    echo "${HOME}/.agents/skills/prorab/SKILL.md"
 fi
 
 case ":${PATH}:" in
     *":${BIN_DIR}:"*) ;;
     *)
         echo ""
-        echo "Note: ${BIN_DIR} is not on your PATH. Add it to ~/.zshrc:"
+        echo "Add ${BIN_DIR} to PATH in ~/.zshrc:"
         echo "  export PATH=\"${BIN_DIR}:\$PATH\""
         ;;
 esac
-
-echo ""
-echo "Done! Launch with: open /Applications/Prorab.app"

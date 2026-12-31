@@ -89,11 +89,29 @@ struct ProrabApp: App {
             }
 
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo Remove Project") {
-                    workspace.undoLastRemoval()
+                Button(workspace.undoMenuTitle) {
+                    if let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+                       textView.undoManager?.canUndo == true
+                    {
+                        textView.undoManager?.undo()
+                    } else {
+                        workspace.undo()
+                    }
                 }
                 .keyboardShortcut("z", modifiers: .command)
-                .disabled(workspace.lastRemovedProject == nil)
+                .disabled(!workspace.canUndo && focusedSession?.isSearchVisible != true)
+
+                Button(workspace.redoMenuTitle) {
+                    if let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+                       textView.undoManager?.canRedo == true
+                    {
+                        textView.undoManager?.redo()
+                    } else {
+                        workspace.redo()
+                    }
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!workspace.canRedo && focusedSession?.isSearchVisible != true)
             }
 
             CommandGroup(replacing: .pasteboard) {

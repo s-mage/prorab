@@ -176,4 +176,167 @@ struct MultiPaneLayoutTests {
         for _ in 0..<40 { state.increaseTerminalFontSize() }
         #expect(state.terminalFontSize == WorkspaceState.maxTerminalFontSize)
     }
+
+    @MainActor
+    @Test("Undoes accidental tab replacement and walks through interleaved project and tab history")
+    func multiStepUndoRedoAcrossProjectsAndTabs() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prorab-undo-history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let projAURL = dir.appendingPathComponent("Procfile.alpha")
+        let projBURL = dir.appendingPathComponent("Procfile.beta")
+        try "web: sleep 30\njs: sleep 30\ncss: sleep 30\ntg: sleep 30\n".write(to: projAURL, atomically: true, encoding: .utf8)
+        try "api: sleep 30\nworker: sleep 30\njobs: sleep 30\n".write(to: projBURL, atomically: true, encoding: .utf8)
+
+        let store = SavedProjectsStore(storageURL: dir.appendingPathComponent("projects.json"))
+        let state = WorkspaceState(store: store, spawnsProcesses: true, shell: "/bin/sh", logsDirectory: nil)
+        defer { state.stopAllProcessesSynchronously() }
+
+        let projA = try #require(state.addProject(url: projAURL))
+        state.runProject(id: projA.id)
+
+        let web = ProcessSelection(projectID: projA.id, entryID: "web")
+        let js = ProcessSelection(projectID: projA.id, entryID: "js")
+        let css = ProcessSelection(projectID: projA.id, entryID: "css")
+        let tg = ProcessSelection(projectID: projA.id, entryID: "tg")
+
+        // Build multi-pane layout [web, js, css] with `js` focused.
+        state.activateProcess(js, additive: true)
+        state.activateProcess(css, additive: true)
+        state.focusProcess(js)
+        #expect(state.activeProcesses == [web, js, css])
+        #expect(state.focusedProcess == js)
+
+        // Primary use case: user meant Cmd+Click `tg` but plain-clicked `tg`, replacing `js`.
+        state.activateProcess(tg, additive: false)
+        #expect(state.activeProcesses == [web, tg, css])
+        #expect(state.focusedProcess == tg)
+        #expect(state.undoMenuTitle == "Undo Switch Tab")
+
+        // Cmd+Z restores [web, js, css] with `js` focused while keeping processes running.
+        #expect(state.undo() == true)
+        #expect(state.activeProcesses == [web, js, css])
+        #expect(state.focusedProcess == js)
+        #expect(state.status(for: js) == .running)
+        #expect(state.status(for: tg) == .running)
+        #expect(state.redoMenuTitle == "Redo Switch Tab")
+
+        // No-op click on already-focused tab must not clear redoStack or push a duplicate entry.
+        state.activateProcess(js, additive: false)
+        #expect(state.canRedo == true)
+
+        // Now user does what they meant: Cmd+Click `tg` appends alongside [web, js, css].
+        state.activateProcess(tg, additive: true)
+        #expect(state.activeProcesses == [web, js, css, tg])
+        #expect(state.focusedProcess == tg)
+        #expect(state.canRedo == false)
+
+        // Interleaved history: add project B, remove project A, and mess around with B's tabs.
+        let projB = try #require(state.addProject(url: projBURL))
+        let api = ProcessSelection(projectID: projB.id, entryID: "api")
+        let worker = ProcessSelection(projectID: projB.id, entryID: "worker")
+        let jobs = ProcessSelection(projectID: projB.id, entryID: "jobs")
+
+        state.removeProject(id: projA.id)
+        #expect(state.projects.map(\.id) == [projB.id])
+        #expect(state.activeProcesses.isEmpty)
+        #expect(state.lastRemovedProject?.project.id == projA.id)
+
+        state.activateProcess(api, additive: false)
+        state.activateProcess(worker, additive: true)
+        state.activateProcess(jobs, additive: false) // replaces `worker`
+        state.deactivateProcess(api) // closes `api`, leaving `[jobs]`
+        #expect(state.activeProcesses == [jobs])
+        #expect(state.focusedProcess == jobs)
+
+        // Walk back step-by-step across tabs, project removal, and project addition.
+        #expect(state.undo() == true) // Undo Close Pane -> [api, jobs]
+        #expect(state.activeProcesses == [api, jobs])
+        #expect(state.focusedProcess == jobs)
+
+        #expect(state.undo() == true) // Undo Switch Tab -> [api, worker]
+        #expect(state.activeProcesses == [api, worker])
+        #expect(state.focusedProcess == worker)
+
+        #expect(state.undo() == true) // Undo Open Tab -> [api]
+        #expect(state.activeProcesses == [api])
+        #expect(state.focusedProcess == api)
+
+        #expect(state.undo() == true) // Undo Open Tab -> []
+        #expect(state.activeProcesses.isEmpty)
+        #expect(state.focusedProcess == nil)
+
+        #expect(state.undo() == true) // Undo Remove alpha -> [projA, projB] & [web, js, css, tg]
+        #expect(state.projects.map(\.id) == [projA.id, projB.id])
+        #expect(state.activeProcesses == [web, js, css, tg])
+        #expect(state.focusedProcess == tg)
+        #expect(state.lastRemovedProject == nil)
+        #expect(try store.load().map(\.id) == [projA.id, projB.id])
+
+        #expect(state.undo() == true) // Undo Add Project beta -> [projA]
+        #expect(state.projects.map(\.id) == [projA.id])
+        #expect(state.activeProcesses == [web, js, css, tg])
+        #expect(try store.load().map(\.id) == [projA.id])
+
+        // Redo walks back forward through project add, project remove, and tab changes.
+        #expect(state.redo() == true) // Redo Add Project beta
+        #expect(state.projects.map(\.id) == [projA.id, projB.id])
+
+        #expect(state.redo() == true) // Redo Remove alpha
+        #expect(state.projects.map(\.id) == [projB.id])
+        #expect(state.activeProcesses.isEmpty)
+
+        #expect(state.redo() == true) // Redo Open Tab api
+        #expect(state.activeProcesses == [api])
+    }
+
+    @MainActor
+    @Test("Tab undo preserves reloaded Procfile entries and filters removed entries cleanly")
+    func tabUndoAfterProcfileReload() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prorab-undo-reload-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let procfileURL = dir.appendingPathComponent("Procfile")
+        try "web: echo web\njs: echo js\n".write(to: procfileURL, atomically: true, encoding: .utf8)
+
+        let state = WorkspaceState(spawnsProcesses: false, logsDirectory: nil)
+        let proj = try #require(state.addProject(url: procfileURL))
+        let web = ProcessSelection(projectID: proj.id, entryID: "web")
+        let js = ProcessSelection(projectID: proj.id, entryID: "js")
+        let css = ProcessSelection(projectID: proj.id, entryID: "css")
+
+        state.activateProcess(web)
+        state.activateProcess(js, additive: true)
+        #expect(state.activeProcesses == [web, js])
+
+        // Edit Procfile to replace `js` with `css` and reload.
+        try "web: echo web\ncss: echo css\n".write(to: procfileURL, atomically: true, encoding: .utf8)
+        state.reloadProject(id: proj.id)
+        #expect(state.loadedProcesses[proj.id]?.map(\.name) == ["web", "css"])
+        #expect(state.activeProcesses == [web])
+
+        // Mistaken plain-click on `css` replaces `web`, then undo restores `[web]` without reverting Procfile.
+        state.activateProcess(css, additive: false)
+        #expect(state.activeProcesses == [css])
+
+        #expect(state.undo() == true)
+        #expect(state.activeProcesses == [web])
+        #expect(state.loadedProcesses[proj.id]?.map(\.name) == ["web", "css"])
+
+        // Banner undoLastRemoval also still works even if user navigated tabs after removal.
+        let otherURL = dir.appendingPathComponent("Procfile.other")
+        try "worker: echo w\n".write(to: otherURL, atomically: true, encoding: .utf8)
+        let other = try #require(state.addProject(url: otherURL))
+        let worker = ProcessSelection(projectID: other.id, entryID: "worker")
+
+        state.removeProject(id: proj.id)
+        state.activateProcess(worker)
+        state.undoLastRemoval()
+        #expect(state.projects.map(\.id) == [proj.id, other.id])
+        #expect(state.lastRemovedProject == nil)
+    }
 }

@@ -3,5 +3,5 @@ import Foundation
 /// Static metadata shared between the core library and the macOS app shell.
 public enum ProrabInfo {
     public static let appName = "Prorab"
-    public static let version = "0.5.2"
+    public static let version = "0.6.0"
 }

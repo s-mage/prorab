@@ -47,6 +47,40 @@ public final class WorkspaceState {
         }
     }
 
+    private struct WorkspaceHistoryEntry: Equatable {
+        let actionName: String
+        let projects: [ProjectEntry]
+        let loadedProcesses: [UUID: [ProcfileEntry]]
+        let parseIssues: [UUID: [ProcfileIssue]]
+        let loadErrors: [UUID: String]
+        let activeProcesses: [ProcessSelection]
+        let focusedProcess: ProcessSelection?
+    }
+
+    private static let maxHistoryCount = 100
+    private var undoStack: [WorkspaceHistoryEntry] = []
+    private var redoStack: [WorkspaceHistoryEntry] = []
+    private var isApplyingHistory = false
+
+    public var canUndo: Bool { !undoStack.isEmpty }
+    public var canRedo: Bool { !redoStack.isEmpty }
+    public var undoActionName: String? { undoStack.last?.actionName }
+    public var redoActionName: String? { redoStack.last?.actionName }
+
+    public var undoMenuTitle: String {
+        if let name = undoActionName {
+            return "Undo \(name)"
+        }
+        return "Undo"
+    }
+
+    public var redoMenuTitle: String {
+        if let name = redoActionName {
+            return "Redo \(name)"
+        }
+        return "Redo"
+    }
+
     /// Terminal font size shared across panes (`Cmd+=` / `Cmd+-` / `Cmd+0`).
     public static let defaultTerminalFontSize: Double = 12.5
     public static let minTerminalFontSize: Double = 9.0
@@ -67,8 +101,7 @@ public final class WorkspaceState {
             if let newValue {
                 activateProcess(newValue, additive: false)
             } else {
-                activeProcesses.removeAll()
-                focusedProcess = nil
+                deactivateAllPanes()
             }
         }
     }
@@ -113,28 +146,35 @@ public final class WorkspaceState {
     /// Adds a Procfile URL unless an entry with the same standardized path is already present.
     @discardableResult
     public func addProject(url: URL) -> ProjectEntry? {
-        let entry = appendIfUnique(url: url)
-        if let entry {
-            lastRemovedProject = nil
-            loadProjectDefinition(id: entry.id)
-            persist()
+        var added: ProjectEntry?
+        recordUndoableChange(actionName: "Add Project") {
+            if let entry = appendIfUnique(url: url) {
+                added = entry
+                lastRemovedProject = nil
+                loadProjectDefinition(id: entry.id)
+                persist()
+            }
         }
-        return entry
+        return added
     }
 
     public func addProjects(urls: [URL]) {
-        var addedIDs: [UUID] = []
-        for url in urls {
-            if let entry = appendIfUnique(url: url) {
-                addedIDs.append(entry.id)
+        guard !urls.isEmpty else { return }
+        let label = urls.count == 1 ? "Add Project" : "Add Projects"
+        recordUndoableChange(actionName: label) {
+            var addedIDs: [UUID] = []
+            for url in urls {
+                if let entry = appendIfUnique(url: url) {
+                    addedIDs.append(entry.id)
+                }
             }
-        }
-        if !addedIDs.isEmpty {
-            lastRemovedProject = nil
-            for id in addedIDs {
-                loadProjectDefinition(id: id)
+            if !addedIDs.isEmpty {
+                lastRemovedProject = nil
+                for id in addedIDs {
+                    loadProjectDefinition(id: id)
+                }
+                persist()
             }
-            persist()
         }
     }
 
@@ -164,47 +204,94 @@ public final class WorkspaceState {
         guard let index = projects.firstIndex(where: { $0.id == id }) else {
             return
         }
-        let project = projects.remove(at: index)
-        let savedSelection = selectedProcess?.projectID == id ? selectedProcess : nil
-        lastRemovedProject = RemovedProjectSnapshot(
-            project: project,
-            index: index,
-            loadedProcesses: loadedProcesses[id],
-            parseIssues: parseIssues[id],
-            loadError: loadErrors[id],
-            previousSelection: savedSelection
-        )
+        let projectName = projects[index].displayName
+        recordUndoableChange(actionName: "Remove \(projectName)") {
+            let project = projects.remove(at: index)
+            let savedSelection = selectedProcess?.projectID == id ? selectedProcess : nil
+            lastRemovedProject = RemovedProjectSnapshot(
+                project: project,
+                index: index,
+                loadedProcesses: loadedProcesses[id],
+                parseIssues: parseIssues[id],
+                loadError: loadErrors[id],
+                previousSelection: savedSelection
+            )
 
-        teardownProjectSessions(id: id)
-        loadedProcesses[id] = nil
-        parseIssues[id] = nil
-        loadErrors[id] = nil
-        deactivateProject(id: id)
-        persist()
+            teardownProjectSessions(id: id)
+            loadedProcesses[id] = nil
+            parseIssues[id] = nil
+            loadErrors[id] = nil
+            deactivateProject(id: id)
+            persist()
+        }
     }
 
-    /// Restores the most recently removed project back to its original position and state.
+    /// Walks back one step across workspace project and tab/pane history (`Cmd+Z`).
+    @discardableResult
+    public func undo() -> Bool {
+        guard let target = undoStack.popLast() else { return false }
+        let current = captureHistoryState(actionName: target.actionName)
+        redoStack.append(current)
+        if redoStack.count > Self.maxHistoryCount {
+            redoStack.removeFirst(redoStack.count - Self.maxHistoryCount)
+        }
+
+        isApplyingHistory = true
+        applyHistoryEntry(target)
+        isApplyingHistory = false
+        return true
+    }
+
+    /// Re-applies one undone step across workspace project and tab/pane history (`Cmd+Shift+Z`).
+    @discardableResult
+    public func redo() -> Bool {
+        guard let target = redoStack.popLast() else { return false }
+        let current = captureHistoryState(actionName: target.actionName)
+        undoStack.append(current)
+        if undoStack.count > Self.maxHistoryCount {
+            undoStack.removeFirst(undoStack.count - Self.maxHistoryCount)
+        }
+
+        isApplyingHistory = true
+        applyHistoryEntry(target)
+        isApplyingHistory = false
+        return true
+    }
+
+    /// Restores the most recently removed project (used by the inline Undo banner).
+    /// Delegates to `undo()` when that removal is at the top of the undo stack so history stays linear.
     public func undoLastRemoval() {
         guard let snapshot = lastRemovedProject else { return }
-        lastRemovedProject = nil
 
-        let insertIndex = min(snapshot.index, projects.count)
-        if !projects.contains(where: { $0.procfilePath == snapshot.project.procfilePath }) {
-            projects.insert(snapshot.project, at: insertIndex)
+        if let top = undoStack.last,
+           top.projects.contains(where: { $0.id == snapshot.project.id }),
+           !projects.contains(where: { $0.id == snapshot.project.id })
+        {
+            _ = undo()
+            return
         }
-        if let processes = snapshot.loadedProcesses {
-            loadedProcesses[snapshot.project.id] = processes
+
+        recordUndoableChange(actionName: "Restore \(snapshot.project.displayName)") {
+            lastRemovedProject = nil
+
+            let insertIndex = min(snapshot.index, projects.count)
+            if !projects.contains(where: { $0.procfilePath == snapshot.project.procfilePath }) {
+                projects.insert(snapshot.project, at: insertIndex)
+            }
+            if let processes = snapshot.loadedProcesses {
+                loadedProcesses[snapshot.project.id] = processes
+            }
+            if let issues = snapshot.parseIssues {
+                parseIssues[snapshot.project.id] = issues
+            }
+            if let error = snapshot.loadError {
+                loadErrors[snapshot.project.id] = error
+            }
+            if activeProcesses.isEmpty, let previous = snapshot.previousSelection {
+                activateProcess(previous, additive: false)
+            }
+            persist()
         }
-        if let issues = snapshot.parseIssues {
-            parseIssues[snapshot.project.id] = issues
-        }
-        if let error = snapshot.loadError {
-            loadErrors[snapshot.project.id] = error
-        }
-        if activeProcesses.isEmpty, let previous = snapshot.previousSelection {
-            activateProcess(previous, additive: false)
-        }
-        persist()
     }
 
     public func dismissUndoBanner() {
@@ -338,31 +425,44 @@ public final class WorkspaceState {
     ///   the focused slot (or opens as the sole pane when none are active).
     /// - `additive == true` (`Cmd+Click`): appends the pane alongside existing active panes and focuses it.
     public func activateProcess(_ selection: ProcessSelection, additive: Bool = false) {
-        ensureIdleSessionIfNeeded(for: selection)
-
+        let actionName: String
         if activeProcesses.contains(selection) {
-            focusedProcess = selection
-            return
-        }
-
-        if additive || activeProcesses.isEmpty {
-            activeProcesses.append(selection)
-            focusedProcess = selection
-            return
-        }
-
-        if let focused = focusedProcess, let index = activeProcesses.firstIndex(of: focused) {
-            activeProcesses[index] = selection
+            actionName = "Focus Pane"
+        } else if additive || activeProcesses.isEmpty {
+            actionName = "Open Tab"
         } else {
-            activeProcesses = [selection]
+            actionName = "Switch Tab"
         }
-        focusedProcess = selection
+
+        recordUndoableChange(actionName: actionName) {
+            ensureIdleSessionIfNeeded(for: selection)
+
+            if activeProcesses.contains(selection) {
+                focusedProcess = selection
+                return
+            }
+
+            if additive || activeProcesses.isEmpty {
+                activeProcesses.append(selection)
+                focusedProcess = selection
+                return
+            }
+
+            if let focused = focusedProcess, let index = activeProcesses.firstIndex(of: focused) {
+                activeProcesses[index] = selection
+            } else {
+                activeProcesses = [selection]
+            }
+            focusedProcess = selection
+        }
     }
 
     /// Moves focus to an already-active pane (or activates it if not yet visible).
     public func focusProcess(_ selection: ProcessSelection) {
         if activeProcesses.contains(selection) {
-            focusedProcess = selection
+            recordUndoableChange(actionName: "Focus Pane") {
+                focusedProcess = selection
+            }
         } else {
             activateProcess(selection, additive: false)
         }
@@ -374,23 +474,26 @@ public final class WorkspaceState {
     public func activateProject(id: UUID, additive: Bool = false) {
         guard let entries = loadedProcesses[id], !entries.isEmpty else { return }
         let projectSelections = entries.map { ProcessSelection(projectID: id, entryID: $0.id) }
-        for sel in projectSelections {
-            ensureIdleSessionIfNeeded(for: sel)
-        }
 
-        if additive {
-            for sel in projectSelections where !activeProcesses.contains(sel) {
-                activeProcesses.append(sel)
+        recordUndoableChange(actionName: "Open Project Panes") {
+            for sel in projectSelections {
+                ensureIdleSessionIfNeeded(for: sel)
             }
-            if focusedProcess == nil || !activeProcesses.contains(focusedProcess!) {
-                focusedProcess = projectSelections.first
-            }
-        } else {
-            activeProcesses = projectSelections
-            if let current = focusedProcess, projectSelections.contains(current) {
-                focusedProcess = current
+
+            if additive {
+                for sel in projectSelections where !activeProcesses.contains(sel) {
+                    activeProcesses.append(sel)
+                }
+                if focusedProcess == nil || !activeProcesses.contains(focusedProcess!) {
+                    focusedProcess = projectSelections.first
+                }
             } else {
-                focusedProcess = projectSelections.first
+                activeProcesses = projectSelections
+                if let current = focusedProcess, projectSelections.contains(current) {
+                    focusedProcess = current
+                } else {
+                    focusedProcess = projectSelections.first
+                }
             }
         }
     }
@@ -407,30 +510,36 @@ public final class WorkspaceState {
     /// Hides an active pane without stopping its underlying process.
     public func deactivateProcess(_ selection: ProcessSelection) {
         guard let index = activeProcesses.firstIndex(of: selection) else { return }
-        activeProcesses.remove(at: index)
+        recordUndoableChange(actionName: "Close Pane") {
+            activeProcesses.remove(at: index)
 
-        if focusedProcess == selection {
-            if activeProcesses.isEmpty {
-                focusedProcess = nil
-            } else {
-                let nextIndex = min(index, activeProcesses.count - 1)
-                focusedProcess = activeProcesses[nextIndex]
+            if focusedProcess == selection {
+                if activeProcesses.isEmpty {
+                    focusedProcess = nil
+                } else {
+                    let nextIndex = min(index, activeProcesses.count - 1)
+                    focusedProcess = activeProcesses[nextIndex]
+                }
             }
         }
     }
 
     /// Hides all active panes belonging to a project without stopping its processes.
     public func deactivateProject(id: UUID) {
-        activeProcesses.removeAll { $0.projectID == id }
-        if let focused = focusedProcess, !activeProcesses.contains(focused) {
-            focusedProcess = activeProcesses.first
+        recordUndoableChange(actionName: "Close Project Panes") {
+            activeProcesses.removeAll { $0.projectID == id }
+            if let focused = focusedProcess, !activeProcesses.contains(focused) {
+                focusedProcess = activeProcesses.first
+            }
         }
     }
 
     /// Hides all active panes without stopping any running processes.
     public func deactivateAllPanes() {
-        activeProcesses.removeAll()
-        focusedProcess = nil
+        recordUndoableChange(actionName: "Close All Panes") {
+            activeProcesses.removeAll()
+            focusedProcess = nil
+        }
     }
 
     public func isPaneActive(_ selection: ProcessSelection) -> Bool {
@@ -454,25 +563,31 @@ public final class WorkspaceState {
     /// Moves focus forward or backward through currently open panes (wrapping around).
     public func focusAdjacentPane(offset: Int) {
         guard !activeProcesses.isEmpty else { return }
-        guard let focused = focusedProcess, let current = activeProcesses.firstIndex(of: focused) else {
-            focusedProcess = activeProcesses.first
-            return
+        recordUndoableChange(actionName: "Focus Pane") {
+            guard let focused = focusedProcess, let current = activeProcesses.firstIndex(of: focused) else {
+                focusedProcess = activeProcesses.first
+                return
+            }
+            let count = activeProcesses.count
+            let next = ((current + offset) % count + count) % count
+            focusedProcess = activeProcesses[next]
         }
-        let count = activeProcesses.count
-        let next = ((current + offset) % count + count) % count
-        focusedProcess = activeProcesses[next]
     }
 
     /// Focuses the 0-based open pane slot (used by `Cmd+1`...`Cmd+8`).
     public func focusPane(at index: Int) {
         guard activeProcesses.indices.contains(index) else { return }
-        focusedProcess = activeProcesses[index]
+        recordUndoableChange(actionName: "Focus Pane") {
+            focusedProcess = activeProcesses[index]
+        }
     }
 
     /// Focuses the last open pane (used by `Cmd+9`, matching macOS browsers and terminals).
     public func focusLastPane() {
         guard let last = activeProcesses.last else { return }
-        focusedProcess = last
+        recordUndoableChange(actionName: "Focus Pane") {
+            focusedProcess = last
+        }
     }
 
     /// All processes currently needing attention (`ERR[n]`, OSC 7501 `blocked`/`error`,
@@ -575,6 +690,101 @@ public final class WorkspaceState {
             session.closeLog()
         }
         sessions.removeAll()
+    }
+
+    // MARK: - History Helpers
+
+    private func captureHistoryState(actionName: String) -> WorkspaceHistoryEntry {
+        WorkspaceHistoryEntry(
+            actionName: actionName,
+            projects: projects,
+            loadedProcesses: loadedProcesses,
+            parseIssues: parseIssues,
+            loadErrors: loadErrors,
+            activeProcesses: activeProcesses,
+            focusedProcess: focusedProcess
+        )
+    }
+
+    private func recordUndoableChange(actionName: String, _ mutation: () -> Void) {
+        guard !isApplyingHistory else {
+            mutation()
+            return
+        }
+
+        let before = captureHistoryState(actionName: actionName)
+        let beforeProjects = projects
+        let beforeActive = activeProcesses
+        let beforeFocused = focusedProcess
+
+        isApplyingHistory = true
+        mutation()
+        isApplyingHistory = false
+
+        let changed = (projects != beforeProjects)
+            || (activeProcesses != beforeActive)
+            || (focusedProcess != beforeFocused)
+        guard changed else { return }
+
+        undoStack.append(before)
+        if undoStack.count > Self.maxHistoryCount {
+            undoStack.removeFirst(undoStack.count - Self.maxHistoryCount)
+        }
+        redoStack.removeAll()
+    }
+
+    private func applyHistoryEntry(_ target: WorkspaceHistoryEntry) {
+        let previousProjectIDs = Set(projects.map(\.id))
+        let targetProjectIDs = Set(target.projects.map(\.id))
+        let projectsChanged = (projects != target.projects)
+
+        if projectsChanged {
+            let removedIDs = previousProjectIDs.subtracting(targetProjectIDs)
+            for id in removedIDs {
+                teardownProjectSessions(id: id)
+                loadedProcesses[id] = nil
+                parseIssues[id] = nil
+                loadErrors[id] = nil
+            }
+
+            projects = target.projects
+
+            let addedIDs = targetProjectIDs.subtracting(previousProjectIDs)
+            for id in addedIDs {
+                if let processes = target.loadedProcesses[id] {
+                    loadedProcesses[id] = processes
+                } else {
+                    loadProjectDefinition(id: id)
+                }
+                parseIssues[id] = target.parseIssues[id]
+                loadErrors[id] = target.loadErrors[id]
+            }
+
+            if let removed = lastRemovedProject, targetProjectIDs.contains(removed.project.id) {
+                lastRemovedProject = nil
+            }
+
+            persist()
+        }
+
+        let validActive = target.activeProcesses.filter { selection in
+            guard targetProjectIDs.contains(selection.projectID) else { return false }
+            if let entries = loadedProcesses[selection.projectID] {
+                return entries.contains { $0.id == selection.entryID }
+            }
+            return false
+        }
+
+        for selection in validActive {
+            ensureIdleSessionIfNeeded(for: selection)
+        }
+
+        activeProcesses = validActive
+        if let targetFocused = target.focusedProcess, validActive.contains(targetFocused) {
+            focusedProcess = targetFocused
+        } else {
+            focusedProcess = validActive.first
+        }
     }
 
     // MARK: - Private Helpers

@@ -726,8 +726,22 @@ public enum ProrabCLIRunner {
             if proc.programStatus?.state == "done" {
                 return "done"
             }
+            if let tp = proc.progress {
+                switch tp.state {
+                case .set:
+                    if let pct = tp.progress { return "running \(pct)%" }
+                case .indeterminate:
+                    return "working"
+                case .pause, .error:
+                    break
+                }
+            }
             return proc.hasWarning ? "running (warn)" : "running"
         case "needs_attention":
+            if proc.programStatus?.state != "blocked", let tp = proc.progress, tp.state == .pause {
+                if let pct = tp.progress { return "PAUSE \(pct)%" }
+                return "PAUSE"
+            }
             switch proc.programStatus?.kind {
             case "permission":
                 return "ALLOW"
@@ -739,6 +753,9 @@ public enum ProrabCLIRunner {
                 return "INPUT"
             }
         case "program_error":
+            if proc.programStatus?.state != "error", let tp = proc.progress, tp.state == .error, let pct = tp.progress {
+                return "ERR \(pct)%"
+            }
             return "ERR"
         case "build_error":
             return "ERR[\(proc.buildErrorCount ?? 1)]"

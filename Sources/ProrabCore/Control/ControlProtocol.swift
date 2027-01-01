@@ -214,6 +214,7 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
     public let exitCode: Int32?
     public let hasWarning: Bool
     public let programStatus: ProgramStatusSnapshot?
+    public let progress: TerminalProgress?
     public let lastErrorExcerpt: String?
     public let logPath: String?
 
@@ -225,6 +226,7 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
         listeningPorts: [Int] = [],
         hasWarning: Bool,
         programStatus: ProgramStatusRecord?,
+        progress: TerminalProgress? = nil,
         lastErrorExcerpt: String?,
         logPath: String?
     ) {
@@ -238,6 +240,7 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
         self.listeningPorts = listeningPorts.isEmpty ? nil : listeningPorts
         self.hasWarning = hasWarning
         self.programStatus = programStatus.map(ProgramStatusSnapshot.init(record:))
+        self.progress = progress
         self.lastErrorExcerpt = lastErrorExcerpt
         self.logPath = logPath
 

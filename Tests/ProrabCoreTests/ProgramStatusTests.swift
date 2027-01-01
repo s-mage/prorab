@@ -224,4 +224,92 @@ struct ProgramStatusTests {
         }
         return condition()
     }
+
+    @Test("libghostty-vt decodes OSC 9;4 progress bar reports across all states")
+    func decodesOsc94ProgressReports() throws {
+        final class ProgressLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entries: [TerminalProgress?] = []
+            func append(_ item: TerminalProgress?) {
+                lock.lock()
+                entries.append(item)
+                lock.unlock()
+            }
+            var snapshot: [TerminalProgress?] {
+                lock.lock()
+                defer { lock.unlock() }
+                return entries
+            }
+        }
+
+        let engine = try GhosttyTerminalEngine(cols: 80, rows: 24)
+        let log = ProgressLog()
+        engine.setProgressReportHandler { progress in
+            log.append(progress)
+        }
+
+        // 1=set (42%), 4=pause (50%), 2=error (75%), 3=indeterminate, 0=remove
+        let payload = [
+            "\u{1B}]9;4;1;42\u{07}",
+            "\u{1B}]9;4;4;50\u{1B}\\",
+            "\u{1B}]9;4;2;75\u{07}",
+            "\u{1B}]9;4;3\u{07}",
+            "\u{1B}]9;4;0\u{07}",
+        ].joined()
+        engine.feed(Data(payload.utf8))
+
+        let received = log.snapshot
+        #expect(received.count == 5)
+        #expect(received[0] == TerminalProgress(state: .set, progress: 42))
+        #expect(received[1] == TerminalProgress(state: .pause, progress: 50))
+        #expect(received[2] == TerminalProgress(state: .error, progress: 75))
+        #expect(received[3] == TerminalProgress(state: .indeterminate, progress: nil))
+        #expect(received[4] == nil)
+    }
+
+    @MainActor
+    @Test("Live ProcessSession surfaces OSC 9;4 progress and clears on remove or exit")
+    func liveSessionOsc94ProgressLifecycle() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prorab-osc94-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let procfileURL = dir.appendingPathComponent("Procfile")
+        try "build: printf '\\033]9;4;1;65\\007'; read _; printf '\\033]9;4;4;60\\007'; read _; printf '\\033]9;4;2;80\\007'; read _; printf '\\033]9;4;0\\007'; sleep 10\n"
+            .write(to: procfileURL, atomically: true, encoding: .utf8)
+
+        let workspace = WorkspaceState(spawnsProcesses: true, shell: "/bin/sh", logsDirectory: nil)
+        defer { workspace.stopAllProcessesSynchronously() }
+
+        let project = try #require(workspace.addProject(url: procfileURL))
+        workspace.runProject(id: project.id)
+        let sel = ProcessSelection(projectID: project.id, entryID: "build")
+        let session = try #require(workspace.session(for: sel))
+
+        let sawProgress = await waitUntil(timeoutSeconds: 3.0) {
+            session.terminalProgress == TerminalProgress(state: .set, progress: 65) && session.status == .running
+        }
+        #expect(sawProgress)
+
+        session.sendPaste("\n")
+        let sawPaused = await waitUntil(timeoutSeconds: 3.0) {
+            session.terminalProgress == TerminalProgress(state: .pause, progress: 60)
+                && session.status == .needsAttention(kind: .none)
+        }
+        #expect(sawPaused)
+
+        session.sendPaste("\n")
+        let sawError = await waitUntil(timeoutSeconds: 3.0) {
+            session.terminalProgress == TerminalProgress(state: .error, progress: 80)
+                && session.status == .programError
+        }
+        #expect(sawError)
+
+        session.sendPaste("\n")
+        let sawCleared = await waitUntil(timeoutSeconds: 3.0) {
+            session.terminalProgress == nil && session.status == .running
+        }
+        #expect(sawCleared)
+    }
 }

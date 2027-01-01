@@ -395,6 +395,10 @@ private struct ProcessTabRow: View {
         session?.programStatus
     }
 
+    private var terminalProgress: TerminalProgress? {
+        session?.terminalProgress
+    }
+
     private var portsText: String? {
         guard status.isRunning, let ports = session?.detectedPorts, !ports.isEmpty else {
             return nil
@@ -526,10 +530,7 @@ private struct ProcessTabRow: View {
     private var statusGlyph: some View {
         switch status {
         case .running:
-            if programStatus?.state == .done {
-                ProrabIcon(glyph: .statusDone, size: 11, gridStrokeWidth: 1.8)
-                    .foregroundStyle(isFocused ? Color.white : Color.green)
-            } else if hasWarning {
+            if hasWarning {
                 ProrabIcon(glyph: .statusWarning, size: 11)
                     .foregroundStyle(isFocused ? Color.white : Color.orange)
             } else {
@@ -566,17 +567,35 @@ private struct ProcessTabRow: View {
     private var statusBadge: some View {
         switch status {
         case let .needsAttention(kind):
-            Text(kind.sidebarLabel)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(isFocused ? Color.white : Color.orange)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+            if programStatus?.state != .blocked, let tp = terminalProgress, tp.state == .pause {
+                Text(tp.progress.map { "PAUSE \($0)%" } ?? "PAUSE")
+                    .font(.system(size: 10, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isFocused ? Color.white : Color.orange)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            } else {
+                Text(kind.sidebarLabel)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isFocused ? Color.white : Color.orange)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         case .programError:
-            Text("ERR")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(isFocused ? Color.white : Color.red)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+            if programStatus?.state != .error, let tp = terminalProgress, tp.state == .error, let pct = tp.progress {
+                Text("ERR \(pct)%")
+                    .font(.system(size: 10, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isFocused ? Color.white : Color.red)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            } else {
+                Text("ERR")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isFocused ? Color.white : Color.red)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         case let .buildError(count):
             Text("ERR[\(count)]")
                 .font(.system(size: 10, weight: .semibold))
@@ -597,11 +616,32 @@ private struct ProcessTabRow: View {
                     .foregroundStyle(isFocused ? Color.white : Color.secondary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+            } else if let tp = terminalProgress {
+                terminalProgressBadge(tp)
             } else {
                 EmptyView()
             }
         case .stopping, .stopped:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func terminalProgressBadge(_ tp: TerminalProgress) -> some View {
+        let color: Color = isFocused ? .white : .secondary
+        if let pct = tp.progress {
+            Text("\(pct)%")
+                .font(.system(size: 10))
+                .monospacedDigit()
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        } else if tp.state == .indeterminate {
+            Text("…")
+                .font(.system(size: 10))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 

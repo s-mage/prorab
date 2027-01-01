@@ -228,7 +228,8 @@ private struct TerminalPaneView: View {
             statusLabel(
                 status: status,
                 hasWarning: session?.hasWarning ?? false,
-                programStatus: session?.programStatus
+                programStatus: session?.programStatus,
+                terminalProgress: session?.terminalProgress
             )
             .fixedSize(horizontal: true, vertical: false)
 
@@ -255,6 +256,7 @@ private struct TerminalPaneView: View {
             }
 
             // Icon-only actions in all states (single-pane and multi-pane), no hover boxes.
+            // Stop/start/restart live on sidebar tabs and Process menu shortcuts.
             HStack(spacing: 4) {
                 if let excerpt = session?.lastErrorExcerpt, !excerpt.isEmpty {
                     PaneActionButton(
@@ -270,28 +272,6 @@ private struct TerminalPaneView: View {
                         glyph: .copyLog,
                         helpText: "Copy Log Path",
                         action: { copyToPasteboard(logURL.path, feedback: "Copied log path") }
-                    )
-                }
-
-                if status.isActiveOrStopping {
-                    PaneActionButton(
-                        glyph: .stop,
-                        helpText: status == .stopping ? "Stopping…" : "Stop \(entry.name)",
-                        isDisabled: status == .stopping,
-                        action: { workspace.stopProcess(selection: selection) }
-                    )
-
-                    PaneActionButton(
-                        glyph: .reload,
-                        helpText: "Restart \(entry.name)",
-                        isDisabled: status == .stopping,
-                        action: { workspace.restartProcess(selection: selection) }
-                    )
-                } else {
-                    PaneActionButton(
-                        glyph: .play,
-                        helpText: "Start \(entry.name)",
-                        action: { workspace.restartProcess(selection: selection) }
                     )
                 }
 
@@ -317,7 +297,8 @@ private struct TerminalPaneView: View {
     private func statusLabel(
         status: ProcessStatus,
         hasWarning: Bool,
-        programStatus: ProgramStatusRecord?
+        programStatus: ProgramStatusRecord?,
+        terminalProgress: TerminalProgress?
     ) -> some View {
         switch status {
         case .running:
@@ -328,6 +309,24 @@ private struct TerminalPaneView: View {
             } else if programStatus?.state == .done {
                 Text("Done")
                     .foregroundStyle(.green)
+            } else if let tp = terminalProgress {
+                switch tp.state {
+                case .set:
+                    if let pct = tp.progress {
+                        Text("Running \(pct)%")
+                            .monospacedDigit()
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("Running")
+                            .foregroundStyle(.green)
+                    }
+                case .indeterminate:
+                    Text("Working…")
+                        .foregroundStyle(.green)
+                case .pause, .error:
+                    Text("Running")
+                        .foregroundStyle(.green)
+                }
             } else if hasWarning {
                 Text(isMultiPane ? "Warning" : "Running (warning)")
                     .foregroundStyle(.orange)
@@ -336,7 +335,16 @@ private struct TerminalPaneView: View {
                     .foregroundStyle(.green)
             }
         case let .needsAttention(kind):
-            if let progress = programStatus?.progress {
+            if programStatus?.state != .blocked, let tp = terminalProgress, tp.state == .pause {
+                if let pct = tp.progress {
+                    Text("Paused \(pct)%")
+                        .monospacedDigit()
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("Paused")
+                        .foregroundStyle(.orange)
+                }
+            } else if let progress = programStatus?.progress {
                 Text("\(kind.headerLabel) \(progress)%")
                     .monospacedDigit()
                     .foregroundStyle(.orange)
@@ -345,8 +353,14 @@ private struct TerminalPaneView: View {
                     .foregroundStyle(.orange)
             }
         case .programError:
-            Text("Error")
-                .foregroundStyle(.red)
+            if programStatus?.state != .error, let tp = terminalProgress, tp.state == .error, let pct = tp.progress {
+                Text("Error \(pct)%")
+                    .monospacedDigit()
+                    .foregroundStyle(.red)
+            } else {
+                Text("Error")
+                    .foregroundStyle(.red)
+            }
         case .stopping:
             Text("Stopping…")
                 .foregroundStyle(.secondary)

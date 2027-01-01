@@ -8,6 +8,14 @@ osc7501() {
     printf '\033]7501;%s\033\\' "$1"
 }
 
+osc94() {
+    if [ $# -ge 2 ]; then
+        printf '\033]9;4;%s;%s\033\\' "$1" "$2"
+    else
+        printf '\033]9;4;%s\033\\' "$1"
+    fi
+}
+
 b64() {
     printf '%s' "$1" | base64 | tr -d '\n'
 }
@@ -76,6 +84,32 @@ case "$mode" in
             echo "Build complete."
             osc7501 "state=done:app=build:msg=$(b64 'Bundle ready')"
             sleep 5
+        done
+        ;;
+
+    osc94)
+        while true; do
+            echo "Preparing task (OSC 9;4 indeterminate)..."
+            osc94 3
+            sleep 2
+
+            for pct in 15 45 75 100; do
+                echo "Downloading artifacts... ${pct}% (OSC 9;4;1;${pct})"
+                osc94 1 "$pct"
+                sleep 2
+            done
+
+            echo "Paused at 60% (OSC 9;4;4;60)..."
+            osc94 4 60
+            sleep 2
+
+            echo "Error at 80% (OSC 9;4;2;80)..."
+            osc94 2 80
+            sleep 2
+
+            echo "Cleared (OSC 9;4;0)."
+            osc94 0
+            sleep 3
         done
         ;;
 

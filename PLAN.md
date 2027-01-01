@@ -4,7 +4,7 @@ Prorab is a native macOS Foreman GUI for running and monitoring `Procfile` proje
 
 ## Status
 
-Prorab is at `v0.4.0`. Core process execution, multi-pane interactive terminals, failure detection, PTY input-mode detection, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
+Prorab is at `v0.6.1`. Core process execution, multi-pane interactive terminals, failure and progress detection, PTY input-mode and listening-port inspection, undo and redo for Project and Active Pane state, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
 
 ## Glossary
 
@@ -31,22 +31,24 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 - [x] Interactive terminal emulation via `libghostty-vt` with grid-locked CoreText rendering, scrollback, copy-on-select, double-click word and triple-click line selection, copy and paste, bracketed paste, keyboard encoding, and `DSR` replies.
 - [x] Per-process stop and restart with graceful `SIGINT`, `SIGTERM`, and `SIGKILL` escalation across the full process group.
 - [x] Per-project run, stop, and unified reload and restart that re-reads the `Procfile` from disk, stops removed entries, updates changed commands, and starts new entries in fresh shells.
-- [x] Undo support for Project removal.
+- [x] Unified multi-step undo and redo across Project additions, Project removals, Active Pane layout, and focus changes.
 
 ### Status detection, logs, and layout
 
 - [x] Unified status indicators for stopped, stopping, running, build errors, program errors, attention prompts, and exit codes.
 - [x] Structured error and recovery detection for `tsc` and `esbuild` watch modes, plus generic warning heuristics and crash tail capture.
 - [x] `OSC 7501` Program Status support with capability query replies, hierarchical record management, progress percentages, human-attention badges, and acknowledgement on pane focus.
+- [x] `OSC 9;4` progress, pause, and error tracking across the sidebar, Active Pane headers, `Cmd+E`, and CLI status output.
 - [x] Kernel PTY `termios` detection via `ICANON` and `ECHO` flags so paused debuggers, interactive REPLs, and password prompts surface as attention states in the sidebar, `Cmd+E`, and CLI.
-- [x] Bounded ANSI-stripped rolling log files per process with one-click copy for the log path and last error excerpt.
+- [x] Kernel TCP listening-port detection via `libproc` across each tab's process group and child tree, shown inline after process names in the GUI and in `prorab status`.
+- [x] Bounded ANSI- and carriage-return-stripped rolling log files per process with one-click copy for the log path and last error excerpt.
 - [x] Adaptive ephemeral multi-pane grid supporting single click to replace, `Cmd+Click` to append, Project header click to toggle all Project panes, double-click to start all Project processes, and non-destructive pane hiding.
 - [x] Keyboard shortcuts across pane navigation, process and project lifecycle, terminal clearing, font zoom, error jumping via `Cmd+E`, and diagnostics copy.
 
 ### CLI, agent integration, polish, and packaging
 
-- [x] User-only Unix domain socket control server inside the app exposing status, logs, and lifecycle actions.
-- [x] Bundled `prorab` CLI with working-directory project detection, `--json` output, `status`, `logs`, `start`, `stop`, `restart`, `reload`, `check`, and `skill`. See [docs/agent-integration.md](docs/agent-integration.md) and [skills/prorab/SKILL.md](skills/prorab/SKILL.md).
+- [x] User-only Unix domain socket control server inside the app exposing status, logs, and lifecycle actions, honoring `PRORAB_SOCKET` and `--socket` in both the app and CLI.
+- [x] Bundled `prorab` CLI with working-directory project detection, multi-process arguments, project-wide `prorab logs --errors`, PID, port, and uptime status output, readiness-based `--wait`, background auto-launch on `start`, `restart`, and `reload`, `--json` output, and `skill`. See [docs/agent-integration.md](docs/agent-integration.md) and [skills/prorab/SKILL.md](skills/prorab/SKILL.md).
 - [x] Custom Constructivist logo, app icon, sharp geometric icon set, and single-pane empty state.
 - [x] Apple Silicon (`arm64`) release packaging with `.dmg`, `.zip`, `SHA256SUMS`, local installer script, and GitHub Actions release workflow.
 - [x] Find in terminal scrollback via `Cmd+F`, `Cmd+G`, and `Cmd+Shift+G` backed by `libghostty-vt` search, inline non-modal find bar, match counts, scroll-to-match, and active match highlighting.
@@ -58,12 +60,13 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 
 - [ ] Add an unhealthy processes toggle in the sidebar. Show the control only when at least one process has a build error, program error, non-zero exit, or `OSC 7501` attention prompt, and open all unhealthy processes together as Active Panes when toggled.
 - [ ] Add a sidebar toggle to hide stopped Projects. Hide Projects that have no running processes while keeping stopped Process Tabs inside active Projects visible.
-- [ ] Add an anomaly resource indicator. Stay hidden during normal operation and surface a compact indicator or chart only when a process consumes excessive CPU or memory.
+- [ ] Add an anomaly resource indicator backed by macOS `proc_pid_rusage` summed across each Process Tab's process group and child PIDs from `proc_listpgrppids` and `proc_listchildpids`. Sample `ri_phys_footprint` for physical memory, `ri_user_time` and `ri_system_time` deltas for CPU percentage, and `ri_diskio_bytesread` and `ri_diskio_byteswritten` for disk I/O. Stay hidden during normal operation and surface a compact indicator only when a process spikes CPU, thrashes disk, or leaks memory.
 
 ### Shell environment and CLI metrics
 
 - [ ] Support a configurable starter shell and optional startup profile script such as `~/.bashrc-foreman` so version managers like `mise` and project environment files load before `Procfile` commands run.
-- [ ] Expose lightweight runtime metrics in `prorab status` and `--json`, including process uptime, RSS memory, and listening ports.
+- [ ] Expose resolved process environment variables by reading each running process's `envp` block via macOS `sysctl` with `KERN_PROCARGS2`. This lets users and coding agents verify variables like `DATABASE_URL`, `REDIS_URL`, `KAFKA_BROKERS`, `RAILS_ENV`, and `PORT` that a process actually booted with and catch `.env` drift without restarting. UI placement is still open.
+- [ ] Expose `proc_pid_rusage` memory, CPU, and disk I/O metrics in `prorab status` and `--json` alongside the existing PID, uptime, and listening ports.
 
 ### Themes, accessibility, and settings
 

@@ -4,4 +4,5 @@ permission: ./demo.sh permission
 auth: ./demo.sh auth
 error: ./demo.sh error
 progress: ./demo.sh progress
+osc94: ./demo.sh osc94
 query: ./demo.sh query

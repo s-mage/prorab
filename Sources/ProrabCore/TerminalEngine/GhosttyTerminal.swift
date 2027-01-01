@@ -24,10 +24,11 @@ public enum GhosttyTerminalError: Error, LocalizedError, Sendable {
 /// Documentation: https://lib.ghostty.org/vt/
 public final class GhosttyTerminalEngine: @unchecked Sendable {
     /// Bridges C callbacks (DSR/DA `write_pty`, color-scheme queries, OSC 7501 program status,
-    /// semantic prompt) back to Swift closures safely.
+    /// OSC 9;4 progress reports, semantic prompt) back to Swift closures safely.
     private final class CallbackBridge {
         var onWritePty: (@Sendable (Data) -> Void)?
         var onProgramStatus: (@Sendable (ProgramStatusReport) -> Void)?
+        var onProgressReport: (@Sendable (TerminalProgress?) -> Void)?
         var onPromptStart: (@Sendable () -> Void)?
         var colorScheme: GhosttyColorScheme = GHOSTTY_COLOR_SCHEME_LIGHT
     }
@@ -158,6 +159,7 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
         terminalLock.lock()
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, nil)
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, nil)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, nil)
@@ -183,6 +185,13 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
     public func setProgramStatusHandler(_ handler: (@Sendable (ProgramStatusReport) -> Void)?) {
         terminalLock.lock()
         callbackBridge.onProgramStatus = handler
+        terminalLock.unlock()
+    }
+
+    /// Registers a callback for OSC 9;4 progress bar reports (`nil` clears active progress).
+    public func setProgressReportHandler(_ handler: (@Sendable (TerminalProgress?) -> Void)?) {
+        terminalLock.lock()
+        callbackBridge.onProgressReport = handler
         terminalLock.unlock()
     }
 
@@ -1077,6 +1086,34 @@ public final class GhosttyTerminalEngine: @unchecked Sendable {
             terminal,
             GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS,
             unsafeBitCast(programStatusCallback, to: UnsafeRawPointer.self)
+        )
+
+        let progressReportCallback: GhosttyTerminalProgressReportFn = { _, userdata, reportPtr in
+            guard let userdata, let reportPtr else { return }
+            let bridge = Unmanaged<CallbackBridge>.fromOpaque(userdata).takeUnretainedValue()
+            guard let handler = bridge.onProgressReport else { return }
+
+            let raw = reportPtr.pointee
+            let pct: Int? = (raw.progress >= 0 && raw.progress <= 100) ? Int(raw.progress) : nil
+            switch raw.state {
+            case GHOSTTY_TERMINAL_PROGRESS_STATE_REMOVE:
+                handler(nil)
+            case GHOSTTY_TERMINAL_PROGRESS_STATE_SET:
+                handler(TerminalProgress(state: .set, progress: pct))
+            case GHOSTTY_TERMINAL_PROGRESS_STATE_ERROR:
+                handler(TerminalProgress(state: .error, progress: pct))
+            case GHOSTTY_TERMINAL_PROGRESS_STATE_INDETERMINATE:
+                handler(TerminalProgress(state: .indeterminate, progress: nil))
+            case GHOSTTY_TERMINAL_PROGRESS_STATE_PAUSE:
+                handler(TerminalProgress(state: .pause, progress: pct))
+            default:
+                break
+            }
+        }
+        _ = ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
+            unsafeBitCast(progressReportCallback, to: UnsafeRawPointer.self)
         )
 
         let semanticPromptCallback: GhosttyTerminalSemanticPromptFn = { _, userdata, eventPtr in

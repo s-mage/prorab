@@ -30,6 +30,8 @@ public final class ProcessSession: Identifiable {
     public private(set) var lastErrorExcerpt: String?
     /// Highest-priority active OSC 7501 Program Status record, if the running program reports one.
     public private(set) var programStatus: ProgramStatusRecord?
+    /// Active OSC 9;4 progress bar report, if the running program reports one.
+    public private(set) var terminalProgress: TerminalProgress?
 
     /// Process group leader PID while running (or stopping), nil when stopped/exited.
     public var pid: pid_t? {
@@ -226,6 +228,12 @@ public final class ProcessSession: Identifiable {
                 self?.applyProgramStatusReport(report, generation: generation)
             }
         }
+        terminal.setProgressReportHandler { [weak self] progress in
+            let generation = genBox.get()
+            Task { @MainActor [weak self] in
+                self?.applyProgressReport(progress, generation: generation)
+            }
+        }
         terminal.setPromptStartHandler { [weak self] in
             let generation = genBox.get()
             Task { @MainActor [weak self] in
@@ -265,6 +273,7 @@ public final class ProcessSession: Identifiable {
         exitErrorExcerpt = nil
         programStatusStore.reset()
         programStatus = nil
+        terminalProgress = nil
         lastErrorExcerpt = nil
         outputPipeline.startSession(command: entry.command)
 
@@ -360,6 +369,7 @@ public final class ProcessSession: Identifiable {
             ptyInputMode = .normal
             programStatusStore.reset()
             programStatus = nil
+            terminalProgress = nil
             programErrorExcerpt = nil
             recomputeDerivedStatus()
         }
@@ -380,6 +390,7 @@ public final class ProcessSession: Identifiable {
         hasReportedReady = false
         programStatusStore.reset()
         programStatus = nil
+        terminalProgress = nil
         programErrorExcerpt = nil
         recomputeDerivedStatus()
     }
@@ -621,8 +632,16 @@ public final class ProcessSession: Identifiable {
         syncProgramStatusSummary()
     }
 
+    private func applyProgressReport(_ progress: TerminalProgress?, generation: UInt64) {
+        guard generation == runGeneration, lifecycle == .running else { return }
+        guard terminalProgress != progress else { return }
+        terminalProgress = progress
+        recomputeDerivedStatus()
+    }
+
     private func handleSemanticPromptStart(generation: UInt64) {
         guard generation == runGeneration else { return }
+        terminalProgress = nil
         programStatusStore.handleProcessExitOrPromptStart()
         syncProgramStatusSummary()
     }
@@ -670,6 +689,10 @@ public final class ProcessSession: Identifiable {
                 status = .needsAttention(kind: .auth)
             } else if ptyInputMode == .interactive {
                 status = .needsAttention(kind: .none)
+            } else if terminalProgress?.state == .error {
+                status = .programError
+            } else if terminalProgress?.state == .pause {
+                status = .needsAttention(kind: .none)
             } else {
                 status = .running
             }
@@ -694,6 +717,7 @@ public final class ProcessSession: Identifiable {
         self.pty = nil
         self.startedAt = nil
         self.detectedPorts = []
+        self.terminalProgress = nil
         self.isBuilding = false
         self.hasReportedReady = false
         self.ptyInputMode = .normal

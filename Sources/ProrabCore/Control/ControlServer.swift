@@ -807,6 +807,7 @@ public final class ControlServer: @unchecked Sendable {
                     listeningPorts: ports,
                     hasWarning: session?.hasWarning ?? false,
                     programStatus: session?.programStatus,
+                    progress: session?.terminalProgress,
                     lastErrorExcerpt: session?.lastErrorExcerpt.map(sanitizeMultilineText),
                     logPath: session?.logFileURL?.path
                 )

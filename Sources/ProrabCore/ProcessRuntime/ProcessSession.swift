@@ -24,6 +24,7 @@ public final class ProcessSession: Identifiable {
     public private(set) var scrollOffsetFromBottom = 0
     public private(set) var hasWarning = false
     public private(set) var isBuilding = false
+    public private(set) var isStarting = false
     public private(set) var hasReportedReady = false
     public private(set) var startedAt: Date?
     public private(set) var detectedPorts: [Int] = []
@@ -32,6 +33,14 @@ public final class ProcessSession: Identifiable {
     public private(set) var programStatus: ProgramStatusRecord?
     /// Active OSC 9;4 progress bar report, if the running program reports one.
     public private(set) var terminalProgress: TerminalProgress?
+    /// Authoritative lifecycle state reported via `sd_notify(3)` (`READY=1`, `RELOADING=1`, `STOPPING=1`).
+    public private(set) var sdNotifyState: SdNotifyLifecycle?
+    /// Latest `STATUS=...` line reported via `sd_notify(3)`, if any.
+    public private(set) var sdNotifyStatus: String?
+    /// True once the current run has sent at least one `sd_notify(3)` datagram.
+    public private(set) var hasReceivedSdNotify = false
+    /// True if this process is known (from this or a persisted prior run) to speak `sd_notify(3)`.
+    public private(set) var knownSdNotify: Bool
 
     /// Process group leader PID while running (or stopping), nil when stopped/exited.
     public var pid: pid_t? {
@@ -54,10 +63,16 @@ public final class ProcessSession: Identifiable {
         return ports
     }
 
-    /// True once a running process has bound a listening port or emitted a readiness signal
-    /// and is not actively compiling.
+    /// True once a running process has confirmed readiness (via `sd_notify` `READY=1`, listening port,
+    /// or log readiness banner) and is not actively compiling or reloading.
     public func isReady(listeningPorts: [Int]? = nil) -> Bool {
         guard isRunning, !isBuilding else { return false }
+        if let sdNotifyState {
+            return sdNotifyState == .ready
+        }
+        if knownSdNotify || hasReceivedSdNotify {
+            return false
+        }
         if hasReportedReady { return true }
         let ports = listeningPorts ?? self.listeningPorts()
         return !ports.isEmpty
@@ -90,6 +105,10 @@ public final class ProcessSession: Identifiable {
     private var programStatusStore = ProgramStatusStore()
 
     private var pty: PtySession?
+    private var sdNotifySocket: SdNotifySocket?
+    private var startingFallbackTask: Task<Void, Never>?
+    private let onLearnSdNotify: (@MainActor () -> Void)?
+    private let expectsWatcherReadiness: Bool
     private var cols: UInt16 = 80
     private var rows: UInt16 = 24
     private var cellWidthPx: UInt32 = 8
@@ -202,12 +221,16 @@ public final class ProcessSession: Identifiable {
         entry: ProcfileEntry,
         workingDirectory: String,
         logsDirectory: URL? = RollingLogWriter.defaultLogsDirectory,
-        theme: TerminalTheme = .boringTomorrow
+        theme: TerminalTheme = .boringTomorrow,
+        knownSdNotify: Bool = false,
+        onLearnSdNotify: (@MainActor () -> Void)? = nil
     ) throws {
         self.id = id
         self.projectName = projectName
         self.entry = entry
         self.workingDirectory = workingDirectory
+        self.knownSdNotify = knownSdNotify
+        self.onLearnSdNotify = onLearnSdNotify
         self.terminal = try GhosttyTerminalEngine(cols: 80, rows: 24, theme: theme)
 
         let writer = logsDirectory.map {
@@ -215,6 +238,10 @@ public final class ProcessSession: Identifiable {
         }
         self.logFileURL = writer?.fileURL
         self.outputPipeline = OutputPipeline(command: entry.command, logWriter: writer)
+        let lowerCmd = entry.command.lowercased()
+        // Only treat literal `tsc` / `esbuild` commands as guaranteed to emit start/finish build lines.
+        // Wrapper scripts like `bun run build:css --watch` may invoke silent watchers such as `postcss`.
+        self.expectsWatcherReadiness = lowerCmd.contains("tsc") || lowerCmd.contains("esbuild")
 
         let observerBox = dirtyObserver
         terminal.setUpdateHandler {
@@ -264,7 +291,10 @@ public final class ProcessSession: Identifiable {
         spawnError = nil
         hasWarning = false
         isBuilding = false
+        isStarting = false
         hasReportedReady = false
+        startingFallbackTask?.cancel()
+        startingFallbackTask = nil
         startedAt = nil
         detectedPorts = []
         buildErrorCount = 0
@@ -274,6 +304,9 @@ public final class ProcessSession: Identifiable {
         programStatusStore.reset()
         programStatus = nil
         terminalProgress = nil
+        sdNotifyState = nil
+        sdNotifyStatus = nil
+        hasReceivedSdNotify = false
         lastErrorExcerpt = nil
         outputPipeline.startSession(command: entry.command)
 
@@ -281,6 +314,16 @@ public final class ProcessSession: Identifiable {
         let pipeline = outputPipeline
         let widthPx = UInt16(clamping: UInt32(cols) * cellWidthPx)
         let heightPx = UInt16(clamping: UInt32(rows) * cellHeightPx)
+
+        var extraEnv: [String: String] = [:]
+        if let notifySocket = try? SdNotifySocket(onMessage: { [weak self] message in
+            Task { @MainActor [weak self] in
+                self?.applySdNotifyMessage(message, generation: activeGeneration)
+            }
+        }) {
+            self.sdNotifySocket = notifySocket
+            extraEnv["NOTIFY_SOCKET"] = notifySocket.socketURL.path
+        }
 
         do {
             let session = try PtySession(
@@ -291,7 +334,8 @@ public final class ProcessSession: Identifiable {
                     cols: cols,
                     rows: rows,
                     widthPx: widthPx,
-                    heightPx: heightPx
+                    heightPx: heightPx,
+                    extraEnvironment: extraEnv
                 ),
                 onOutput: { [weak self, weak engine] data in
                     engine?.feed(data)
@@ -321,12 +365,20 @@ public final class ProcessSession: Identifiable {
             self.pty = session
             self.startedAt = Date()
             self.lifecycle = .running
+            // Only show "starting" (gray hand) when this process has a real readiness signal
+            // (known sd_notify daemon or literal tsc/esbuild). Silent tools stay honest.
+            self.isStarting = awaitsExplicitReadiness
+            if self.isStarting && expectsWatcherReadiness && !knownSdNotify {
+                scheduleWatcherStartingFallback(generation: activeGeneration)
+            }
             recomputeDerivedStatus()
 
             engine.setWritePtyHandler { [weak session] reply in
                 session?.write(reply)
             }
         } catch {
+            self.sdNotifySocket?.stop()
+            self.sdNotifySocket = nil
             self.lifecycle = .exited(127)
             self.exitCode = 127
             self.spawnError = error.localizedDescription
@@ -361,15 +413,23 @@ public final class ProcessSession: Identifiable {
             recomputeDerivedStatus()
             pty.stop()
         } else {
+            startingFallbackTask?.cancel()
+            startingFallbackTask = nil
             lifecycle = .stopped
             startedAt = nil
             detectedPorts = []
             isBuilding = false
+            isStarting = false
             hasReportedReady = false
             ptyInputMode = .normal
             programStatusStore.reset()
             programStatus = nil
             terminalProgress = nil
+            sdNotifySocket?.stop()
+            sdNotifySocket = nil
+            sdNotifyState = nil
+            sdNotifyStatus = nil
+            hasReceivedSdNotify = false
             programErrorExcerpt = nil
             recomputeDerivedStatus()
         }
@@ -383,14 +443,22 @@ public final class ProcessSession: Identifiable {
             pty.terminateSynchronously(graceSeconds: 0.4)
             self.pty = nil
         }
+        sdNotifySocket?.stop()
+        sdNotifySocket = nil
+        startingFallbackTask?.cancel()
+        startingFallbackTask = nil
         lifecycle = .stopped
         startedAt = nil
         detectedPorts = []
         isBuilding = false
+        isStarting = false
         hasReportedReady = false
         programStatusStore.reset()
         programStatus = nil
         terminalProgress = nil
+        sdNotifyState = nil
+        sdNotifyStatus = nil
+        hasReceivedSdNotify = false
         programErrorExcerpt = nil
         recomputeDerivedStatus()
     }
@@ -623,6 +691,10 @@ public final class ProcessSession: Identifiable {
         if let count = update.buildErrorCount {
             buildErrorCount = max(0, count)
         }
+        if update.isBuilding && !hasReportedReady && sdNotifyState != .ready {
+            isStarting = true
+        }
+        updateStartingStateIfReady()
         recomputeDerivedStatus()
     }
 
@@ -655,8 +727,98 @@ public final class ProcessSession: Identifiable {
 
     private func applyDetectedPorts(_ ports: [Int], generation: UInt64) {
         guard generation == runGeneration, lifecycle == .running else { return }
-        guard detectedPorts != ports else { return }
-        detectedPorts = ports
+        if detectedPorts != ports {
+            detectedPorts = ports
+        }
+        updateStartingStateIfReady()
+    }
+
+    private func applySdNotifyMessage(_ message: SdNotifyMessage, generation: UInt64) {
+        guard generation == runGeneration, lifecycle == .running else { return }
+
+        hasReceivedSdNotify = true
+        if !knownSdNotify {
+            knownSdNotify = true
+            onLearnSdNotify?()
+        }
+        var statusChanged = false
+
+        if message.stopping {
+            if sdNotifyState != .stopping {
+                sdNotifyState = .stopping
+                statusChanged = true
+            }
+        } else if message.reloading {
+            if sdNotifyState != .reloading {
+                sdNotifyState = .reloading
+                statusChanged = true
+            }
+        } else if message.ready {
+            if sdNotifyState != .ready {
+                sdNotifyState = .ready
+                statusChanged = true
+            }
+            // Refresh listening ports immediately so `:3000` appears in the same frame the hand turns green.
+            _ = listeningPorts()
+        } else if sdNotifyState == nil {
+            // Process sent pre-ready sd_notify metadata (e.g. `STATUS=Booting...`) before `READY=1`.
+            isStarting = true
+        }
+
+        if let rawStatus = message.status {
+            let trimmed = rawStatus.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = trimmed.isEmpty ? nil : trimmed
+            if sdNotifyStatus != normalized {
+                sdNotifyStatus = normalized
+            }
+        }
+
+        updateStartingStateIfReady()
+        if statusChanged {
+            recomputeDerivedStatus()
+        }
+    }
+
+    private var awaitsExplicitReadiness: Bool {
+        (knownSdNotify && sdNotifySocket != nil) || hasReceivedSdNotify || expectsWatcherReadiness
+    }
+
+    private func scheduleWatcherStartingFallback(generation: UInt64) {
+        startingFallbackTask?.cancel()
+        startingFallbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5.0))
+            guard let self, generation == self.runGeneration, self.lifecycle == .running else { return }
+            if !self.isBuilding && !self.hasReceivedSdNotify {
+                self.isStarting = false
+            }
+        }
+    }
+
+    private func updateStartingStateIfReady() {
+        guard isStarting, lifecycle == .running else { return }
+
+        // Authoritative sd_notify readiness always wins.
+        if sdNotifyState == .ready {
+            isStarting = false
+            startingFallbackTask?.cancel()
+            startingFallbackTask = nil
+            return
+        }
+
+        // If this process is known to speak sd_notify (with an active NOTIFY_SOCKET), wait for READY=1.
+        if (knownSdNotify && sdNotifySocket != nil) || hasReceivedSdNotify {
+            return
+        }
+
+        if isBuilding {
+            return
+        }
+
+        if hasReportedReady || !detectedPorts.isEmpty {
+            isStarting = false
+            startingFallbackTask?.cancel()
+            startingFallbackTask = nil
+        }
     }
 
     private func syncProgramStatusSummary() {
@@ -679,7 +841,9 @@ public final class ProcessSession: Identifiable {
         case let .exited(code):
             status = .exited(code: code)
         case .running:
-            if let summary = programStatus, summary.state == .blocked {
+            if sdNotifyState == .stopping {
+                status = .stopping
+            } else if let summary = programStatus, summary.state == .blocked {
                 status = .needsAttention(kind: summary.kind)
             } else if let summary = programStatus, summary.state == .error {
                 status = .programError
@@ -715,10 +879,18 @@ public final class ProcessSession: Identifiable {
         guard generation == runGeneration else { return }
 
         self.pty = nil
+        self.sdNotifySocket?.stop()
+        self.sdNotifySocket = nil
+        self.startingFallbackTask?.cancel()
+        self.startingFallbackTask = nil
         self.startedAt = nil
         self.detectedPorts = []
         self.terminalProgress = nil
+        self.sdNotifyState = nil
+        self.sdNotifyStatus = nil
+        self.hasReceivedSdNotify = false
         self.isBuilding = false
+        self.isStarting = false
         self.hasReportedReady = false
         self.ptyInputMode = .normal
         self.exitCode = code

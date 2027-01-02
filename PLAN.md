@@ -4,7 +4,7 @@ Prorab is a native macOS Foreman GUI for running and monitoring `Procfile` proje
 
 ## Status
 
-Prorab is at `v0.6.1`. Core process execution, multi-pane interactive terminals, failure and progress detection, PTY input-mode and listening-port inspection, undo and redo for Project and Active Pane state, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
+Prorab is at `v0.7.0`. Core process execution, multi-pane interactive terminals, failure and readiness detection, PTY input-mode and listening-port inspection, undo and redo for Project and Active Pane state, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
 
 ## Glossary
 
@@ -35,14 +35,15 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 
 ### Status detection, logs, and layout
 
-- [x] Unified status indicators for stopped, stopping, running, build errors, program errors, attention prompts, and exit codes.
+- [x] Unified status indicators for stopped, stopping, starting, running, build errors, program errors, attention prompts, and exit codes.
 - [x] Structured error and recovery detection for `tsc` and `esbuild` watch modes, plus generic warning heuristics and crash tail capture.
 - [x] `OSC 7501` Program Status support with capability query replies, hierarchical record management, progress percentages, human-attention badges, and acknowledgement on pane focus.
 - [x] `OSC 9;4` progress, pause, and error tracking across the sidebar, Active Pane headers, `Cmd+E`, and CLI status output.
+- [x] `sd_notify` supervisor support via per-process `NOTIFY_SOCKET` datagram sockets handling `READY=1`, `RELOADING=1`, `STOPPING=1`, and `STATUS=` notifications for Puma and other compatible daemons, learning which processes speak `sd_notify` across restarts to drive the starting indicator, instant port refresh, and `--wait` readiness.
 - [x] Kernel PTY `termios` detection via `ICANON` and `ECHO` flags so paused debuggers, interactive REPLs, and password prompts surface as attention states in the sidebar, `Cmd+E`, and CLI.
 - [x] Kernel TCP listening-port detection via `libproc` across each tab's process group and child tree, shown inline after process names in the GUI and in `prorab status`.
 - [x] Bounded ANSI- and carriage-return-stripped rolling log files per process with one-click copy for the log path and last error excerpt.
-- [x] Adaptive ephemeral multi-pane grid supporting single click to replace, `Cmd+Click` to append, Project header click to toggle all Project panes, double-click to start all Project processes, and non-destructive pane hiding.
+- [x] Adaptive ephemeral multi-pane grid supporting single click to replace, `Cmd+Click` to append, Project header click to toggle all Project panes, double-click to start all Project processes, immediate terminal keyboard focus on tab open and switch, focus accent bar tied to real keyboard focus, and non-destructive pane hiding.
 - [x] Keyboard shortcuts across pane navigation, process and project lifecycle, terminal clearing, font zoom, error jumping via `Cmd+E`, and diagnostics copy.
 
 ### CLI, agent integration, polish, and packaging
@@ -99,9 +100,28 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 
 ## External references
 
+### Terminal protocols and emulation
+
 - [libghostty-vt documentation](https://lib.ghostty.org/vt/)
 - [OSC 7501 Program Status overview](https://mitchellh.com/writing/program-status-osc7501)
 - [OSC 7501 Program Status specification](https://superlogical.com/rex/docs/build/program-status)
+- [OSC 9;4 progress bar sequence](https://learn.microsoft.com/en-us/windows/terminal/tutorials/progress-bar-sequence)
+- [OSC 133 semantic prompts proposal](https://gitlab.freedesktop.org/Per_Bothner/specifications/-/blob/master/proposals/semantic-prompts.md)
+- [DEC mode 2031 and CSI ? 996 n color scheme reporting](https://contour-terminal.org/vt-extensions/color-palette-update-notifications)
+
+### Process status, readiness, and OS inspection
+
+- [sd_notify(3) systemd readiness protocol](https://www.freedesktop.org/software/systemd/man/sd_notify.html)
+- [Puma systemd and sd_notify documentation](https://github.com/puma/puma/blob/master/docs/systemd.md)
+- [termios(4) PTY flags including ICANON and ECHO](https://man.freebsd.org/cgi/man.cgi?query=termios)
+- [openpty(3) pseudo-terminal allocation](https://man.freebsd.org/cgi/man.cgi?query=openpty)
+- [setsid(2) process sessions and groups](https://man.freebsd.org/cgi/man.cgi?query=setsid)
+- [killpg(2) process-group signaling](https://man.freebsd.org/cgi/man.cgi?query=killpg)
+- [sysctl(3) process arguments and environment via KERN_PROCARGS2](https://man.freebsd.org/cgi/man.cgi?query=sysctl&sektion=3)
+- [XNU libproc header for proc_pidinfo, proc_pidfdinfo, and proc_pid_rusage](https://github.com/apple-oss-distributions/xnu/blob/main/libsyscall/wrappers/libproc/libproc.h)
+
+### Inspiration and macOS frameworks
+
 - [zellij-foreman](https://github.com/ursm/zellij-foreman)
 - [Apple NavigationSplitView](https://developer.apple.com/documentation/swiftui/navigationsplitview)
 - [Apple MenuBarExtra](https://developer.apple.com/documentation/swiftui/menubarextra)

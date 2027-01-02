@@ -391,6 +391,10 @@ private struct ProcessTabRow: View {
         session?.hasWarning ?? false
     }
 
+    private var isStarting: Bool {
+        session?.isStarting ?? false
+    }
+
     private var programStatus: ProgramStatusRecord? {
         session?.programStatus
     }
@@ -533,6 +537,9 @@ private struct ProcessTabRow: View {
             if hasWarning {
                 ProrabIcon(glyph: .statusWarning, size: 11)
                     .foregroundStyle(isFocused ? Color.white : Color.orange)
+            } else if isStarting {
+                ProrabIcon(glyph: .statusRunning, size: 12)
+                    .foregroundStyle(isFocused ? Color.white.opacity(0.6) : Color.secondary)
             } else {
                 ProrabIcon(glyph: .statusRunning, size: 12)
                     .foregroundStyle(isFocused ? Color.white : Color.green)

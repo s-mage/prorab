@@ -604,7 +604,8 @@ public final class ControlServer: @unchecked Sendable {
                         return true
                     }
                     let selection = ProcessSelection(projectID: project.id, entryID: proc.id)
-                    return workspace.session(for: selection)?.isBuilding == true
+                    let session = workspace.session(for: selection)
+                    return session?.isBuilding == true || session?.sdNotifyState == .reloading
                 }
             }
             if !hasInFlight {
@@ -661,6 +662,18 @@ public final class ControlServer: @unchecked Sendable {
 
                     if proc.state == "running" {
                         if session?.isBuilding == true {
+                            allSettled = false
+                            continue
+                        }
+                        if let sdState = session?.sdNotifyState {
+                            if sdState != .ready {
+                                allSettled = false
+                            }
+                            continue
+                        }
+                        // If this process is known to speak sd_notify (either from a prior run or via
+                        // a pre-ready packet like STATUS=Booting), wait strictly for authoritative READY=1.
+                        if session?.knownSdNotify == true || session?.hasReceivedSdNotify == true {
                             allSettled = false
                             continue
                         }
@@ -802,12 +815,15 @@ public final class ControlServer: @unchecked Sendable {
                 return ProcessStatusSnapshot(
                     entry: entry,
                     status: status,
+                    isStarting: session?.isStarting ?? false,
                     pid: session?.pid,
                     uptimeSeconds: session?.uptimeSeconds,
                     listeningPorts: ports,
                     hasWarning: session?.hasWarning ?? false,
                     programStatus: session?.programStatus,
                     progress: session?.terminalProgress,
+                    sdNotifyState: session?.sdNotifyState,
+                    sdNotifyStatus: session?.sdNotifyStatus,
                     lastErrorExcerpt: session?.lastErrorExcerpt.map(sanitizeMultilineText),
                     logPath: session?.logFileURL?.path
                 )

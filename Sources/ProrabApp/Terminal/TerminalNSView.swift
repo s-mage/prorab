@@ -29,6 +29,7 @@ final class TerminalNSView: NSView {
     private var onDidFocus: (() -> Void)?
     private var onKeyboardFocusChanged: ((Bool) -> Void)?
     private var wasFocusedPane = false
+    private var wantsFocusOnAttach = false
     private var lastRefocusToken: UInt64 = 0
     private var cachedSnapshot: TerminalSnapshot?
     private var needsSnapshotRefresh = true
@@ -161,7 +162,7 @@ final class TerminalNSView: NSView {
         if !sessionChanged {
             syncTerminalSize()
             if (explicitRefocus || (becameFocusedPane && !searchOpen)) && window?.firstResponder !== self {
-                window?.makeFirstResponder(self)
+                scheduleKeyboardFocus()
             }
             return
         }
@@ -183,13 +184,35 @@ final class TerminalNSView: NSView {
             self.cachedSnapshot = session.snapshot()
             self.needsSnapshotRefresh = false
             if isFocusedPane && !searchOpen {
-                window?.makeFirstResponder(self)
+                scheduleKeyboardFocus()
             }
         } else {
             self.cachedSnapshot = nil
         }
 
         needsDisplay = true
+    }
+
+    private func scheduleKeyboardFocus() {
+        wantsFocusOnAttach = true
+        if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
+        // Defer once to the next main-loop tick so newly mounted NSViews (whose `window` is nil
+        // during `makeNSView`) and sidebar Button clicks reliably transfer firstResponder here.
+        DispatchQueue.main.async { [weak self] in
+            self?.claimPendingKeyboardFocus()
+        }
+    }
+
+    private func claimPendingKeyboardFocus() {
+        guard wantsFocusOnAttach else { return }
+        guard let window else { return }
+        wantsFocusOnAttach = false
+        guard wasFocusedPane, !(session?.isSearchVisible ?? false) else { return }
+        if window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
     }
 
     // MARK: - Layout & Resize
@@ -203,6 +226,12 @@ final class TerminalNSView: NSView {
         super.viewDidMoveToWindow()
         syncTerminalSize()
         markDirty()
+        if window != nil && (wantsFocusOnAttach || (wasFocusedPane && !(session?.isSearchVisible ?? false))) {
+            wantsFocusOnAttach = true
+            DispatchQueue.main.async { [weak self] in
+                self?.claimPendingKeyboardFocus()
+            }
+        }
     }
 
     override func resetCursorRects() {

@@ -591,6 +591,8 @@ public enum ProrabCLIRunner {
                     detail = summary
                 } else if let excerpt = proc.lastErrorExcerpt, !excerpt.isEmpty {
                     detail = firstNonEmptyLine(in: excerpt)
+                } else if let sdStatus = proc.sdNotifyStatus, !sdStatus.isEmpty {
+                    detail = sdStatus
                 }
                 if !detail.isEmpty {
                     trailingParts.append(detail)
@@ -725,6 +727,12 @@ public enum ProrabCLIRunner {
             }
             if proc.programStatus?.state == "done" {
                 return "done"
+            }
+            if proc.sdNotifyState == "reloading" {
+                return "reloading"
+            }
+            if proc.isStarting == true {
+                return "starting"
             }
             if let tp = proc.progress {
                 switch tp.state {

@@ -123,10 +123,10 @@ private struct TerminalPaneView: View {
             VStack(alignment: .leading, spacing: 0) {
                 paneHeader(project: project, entry: entry, session: session)
 
-                // Accent line reflects actual keyboard focus when multiple panes are open.
-                if isMultiPane && isFocused {
+                // Accent line appears only when this terminal actually has keyboard focus.
+                if isMultiPane && isKeyboardFocused {
                     Rectangle()
-                        .fill(isKeyboardFocused ? Color.accentColor : Color.accentColor.opacity(0.3))
+                        .fill(Color.accentColor)
                         .frame(height: 2)
                 } else {
                     Divider()
@@ -153,7 +153,7 @@ private struct TerminalPaneView: View {
                         session: session,
                         fontSize: CGFloat(workspace.terminalFontSize),
                         isFocusedPane: isFocused,
-                        refocusToken: terminalRefocusToken,
+                        refocusToken: terminalRefocusToken &+ (isFocused ? workspace.focusRequestToken : 0),
                         onDidFocus: {
                             if workspace.focusedProcess != selection {
                                 workspace.focusProcess(selection)
@@ -227,9 +227,11 @@ private struct TerminalPaneView: View {
 
             statusLabel(
                 status: status,
+                isStarting: session?.isStarting ?? false,
                 hasWarning: session?.hasWarning ?? false,
                 programStatus: session?.programStatus,
-                terminalProgress: session?.terminalProgress
+                terminalProgress: session?.terminalProgress,
+                sdNotifyState: session?.sdNotifyState
             )
             .fixedSize(horizontal: true, vertical: false)
 
@@ -296,9 +298,11 @@ private struct TerminalPaneView: View {
     @ViewBuilder
     private func statusLabel(
         status: ProcessStatus,
+        isStarting: Bool,
         hasWarning: Bool,
         programStatus: ProgramStatusRecord?,
-        terminalProgress: TerminalProgress?
+        terminalProgress: TerminalProgress?,
+        sdNotifyState: SdNotifyLifecycle?
     ) -> some View {
         switch status {
         case .running:
@@ -309,6 +313,12 @@ private struct TerminalPaneView: View {
             } else if programStatus?.state == .done {
                 Text("Done")
                     .foregroundStyle(.green)
+            } else if sdNotifyState == .reloading {
+                Text("Reloading…")
+                    .foregroundStyle(.green)
+            } else if isStarting {
+                Text("Starting…")
+                    .foregroundStyle(.secondary)
             } else if let tp = terminalProgress {
                 switch tp.state {
                 case .set:

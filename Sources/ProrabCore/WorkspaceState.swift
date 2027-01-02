@@ -47,6 +47,10 @@ public final class WorkspaceState {
         }
     }
 
+    /// Monotonic counter bumped whenever the user explicitly activates or focuses a pane so the
+    /// mounted `TerminalNSView` reliably claims AppKit keyboard focus even if already selected.
+    public private(set) var focusRequestToken: UInt64 = 0
+
     private struct WorkspaceHistoryEntry: Equatable {
         let actionName: String
         let projects: [ProjectEntry]
@@ -112,6 +116,8 @@ public final class WorkspaceState {
     private let spawnsProcesses: Bool
     private let shell: String
     private let logsDirectory: URL?
+    /// Per-Procfile set of process entry IDs learned to speak `sd_notify(3)`, persisted via `SavedProjectsStore`.
+    private var sdNotifyProcessesByProcfile: [String: Set<String>] = [:]
 
     public init(
         store: SavedProjectsStore? = nil,
@@ -128,7 +134,9 @@ public final class WorkspaceState {
         self.colorScheme = colorScheme
         if let store, projects.isEmpty {
             do {
-                self.projects = try store.load()
+                let record = try store.loadRecord()
+                self.projects = record.projects
+                self.sdNotifyProcessesByProcfile = record.sdNotifyProcesses.mapValues(Set.init)
             } catch {
                 self.projects = []
                 self.storageError = "Could not load saved projects: \(error.localizedDescription)"
@@ -239,6 +247,7 @@ public final class WorkspaceState {
         isApplyingHistory = true
         applyHistoryEntry(target)
         isApplyingHistory = false
+        focusRequestToken &+= 1
         return true
     }
 
@@ -255,6 +264,7 @@ public final class WorkspaceState {
         isApplyingHistory = true
         applyHistoryEntry(target)
         isApplyingHistory = false
+        focusRequestToken &+= 1
         return true
     }
 
@@ -359,15 +369,36 @@ public final class WorkspaceState {
             let newIDs = Set(result.entries.map(\.id))
 
             // 1. Stop and remove sessions for processes removed from the Procfile.
+            var sdNotifyChanged = false
             for (selection, session) in sessions where selection.projectID == id && !newIDs.contains(selection.entryID) {
                 session.stop()
                 session.closeLog()
                 sessions[selection] = nil
             }
+            if var known = sdNotifyProcessesByProcfile[project.procfilePath] {
+                let filtered = known.intersection(newIDs)
+                if filtered != known {
+                    known = filtered
+                    sdNotifyProcessesByProcfile[project.procfilePath] = known.isEmpty ? nil : known
+                    sdNotifyChanged = true
+                }
+            }
 
             loadedProcesses[id] = result.entries
             parseIssues[id] = result.issues
             loadErrors[id] = nil
+
+            // Clear remembered sd_notify capability if an entry's command changed.
+            for entry in result.entries {
+                if let oldEntry = previousEntriesByID[entry.id], oldEntry.command != entry.command {
+                    if clearKnownSdNotify(procfilePath: project.procfilePath, entryID: entry.id, shouldPersist: false) {
+                        sdNotifyChanged = true
+                    }
+                }
+            }
+            if sdNotifyChanged {
+                persist()
+            }
 
             // 2. Start new entries, replace changed entries, and optionally restart unchanged ones.
             if spawnsProcesses {
@@ -455,6 +486,7 @@ public final class WorkspaceState {
             }
             focusedProcess = selection
         }
+        focusRequestToken &+= 1
     }
 
     /// Moves focus to an already-active pane (or activates it if not yet visible).
@@ -463,6 +495,7 @@ public final class WorkspaceState {
             recordUndoableChange(actionName: "Focus Pane") {
                 focusedProcess = selection
             }
+            focusRequestToken &+= 1
         } else {
             activateProcess(selection, additive: false)
         }
@@ -496,6 +529,7 @@ public final class WorkspaceState {
                 }
             }
         }
+        focusRequestToken &+= 1
     }
 
     /// Toggles all panes of a project: hides them if any are currently visible, otherwise opens all of them.
@@ -572,6 +606,7 @@ public final class WorkspaceState {
             let next = ((current + offset) % count + count) % count
             focusedProcess = activeProcesses[next]
         }
+        focusRequestToken &+= 1
     }
 
     /// Focuses the 0-based open pane slot (used by `Cmd+1`...`Cmd+8`).
@@ -580,6 +615,7 @@ public final class WorkspaceState {
         recordUndoableChange(actionName: "Focus Pane") {
             focusedProcess = activeProcesses[index]
         }
+        focusRequestToken &+= 1
     }
 
     /// Focuses the last open pane (used by `Cmd+9`, matching macOS browsers and terminals).
@@ -588,6 +624,7 @@ public final class WorkspaceState {
         recordUndoableChange(actionName: "Focus Pane") {
             focusedProcess = last
         }
+        focusRequestToken &+= 1
     }
 
     /// All processes currently needing attention (`ERR[n]`, OSC 7501 `blocked`/`error`,
@@ -795,13 +832,19 @@ public final class WorkspaceState {
         guard spawnsProcesses, sessions[selection] == nil else { return }
         guard let (project, entry) = details(for: selection) else { return }
         do {
+            let procfilePath = project.procfilePath
+            let entryID = entry.id
             let session = try ProcessSession(
                 id: selection,
                 projectName: project.displayName,
                 entry: entry,
                 workingDirectory: project.workingDirectory,
                 logsDirectory: logsDirectory,
-                theme: terminalTheme
+                theme: terminalTheme,
+                knownSdNotify: isKnownSdNotify(procfilePath: procfilePath, entryID: entryID),
+                onLearnSdNotify: { [weak self] in
+                    self?.markKnownSdNotify(procfilePath: procfilePath, entryID: entryID)
+                }
             )
             session.showNotRunningHint()
             sessions[selection] = session
@@ -813,19 +856,48 @@ public final class WorkspaceState {
     private func createAndStartSession(project: ProjectEntry, entry: ProcfileEntry) {
         let selection = ProcessSelection(projectID: project.id, entryID: entry.id)
         do {
+            let procfilePath = project.procfilePath
+            let entryID = entry.id
             let session = try ProcessSession(
                 id: selection,
                 projectName: project.displayName,
                 entry: entry,
                 workingDirectory: project.workingDirectory,
                 logsDirectory: logsDirectory,
-                theme: terminalTheme
+                theme: terminalTheme,
+                knownSdNotify: isKnownSdNotify(procfilePath: procfilePath, entryID: entryID),
+                onLearnSdNotify: { [weak self] in
+                    self?.markKnownSdNotify(procfilePath: procfilePath, entryID: entryID)
+                }
             )
             sessions[selection] = session
             session.start(shell: shell)
         } catch {
             loadErrors[project.id] = "Failed to initialize terminal for \(entry.name): \(error.localizedDescription)"
         }
+    }
+
+    private func isKnownSdNotify(procfilePath: String, entryID: String) -> Bool {
+        sdNotifyProcessesByProcfile[procfilePath]?.contains(entryID) == true
+    }
+
+    private func markKnownSdNotify(procfilePath: String, entryID: String) {
+        var set = sdNotifyProcessesByProcfile[procfilePath] ?? []
+        guard set.insert(entryID).inserted else { return }
+        sdNotifyProcessesByProcfile[procfilePath] = set
+        persist()
+    }
+
+    @discardableResult
+    private func clearKnownSdNotify(procfilePath: String, entryID: String, shouldPersist: Bool = true) -> Bool {
+        guard var set = sdNotifyProcessesByProcfile[procfilePath], set.remove(entryID) != nil else {
+            return false
+        }
+        sdNotifyProcessesByProcfile[procfilePath] = set.isEmpty ? nil : set
+        if shouldPersist {
+            persist()
+        }
+        return true
     }
 
     private func teardownProjectSessions(id: UUID) {
@@ -869,7 +941,12 @@ public final class WorkspaceState {
     private func persist() {
         guard let store else { return }
         do {
-            try store.save(projects)
+            let activePaths = Set(projects.map(\.procfilePath))
+            let filteredSdNotify: [String: [String]] = sdNotifyProcessesByProcfile.reduce(into: [:]) { acc, pair in
+                guard activePaths.contains(pair.key), !pair.value.isEmpty else { return }
+                acc[pair.key] = pair.value.sorted()
+            }
+            try store.save(projects: projects, sdNotifyProcesses: filteredSdNotify)
             storageError = nil
         } catch {
             storageError = "Could not save projects: \(error.localizedDescription)"

@@ -206,6 +206,7 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
     public let command: String
     public let state: String
     public let isRunning: Bool
+    public let isStarting: Bool?
     public let isUnhealthy: Bool
     public let pid: Int32?
     public let uptimeSeconds: Int?
@@ -215,18 +216,23 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
     public let hasWarning: Bool
     public let programStatus: ProgramStatusSnapshot?
     public let progress: TerminalProgress?
+    public let sdNotifyState: String?
+    public let sdNotifyStatus: String?
     public let lastErrorExcerpt: String?
     public let logPath: String?
 
     public init(
         entry: ProcfileEntry,
         status: ProcessStatus,
+        isStarting: Bool = false,
         pid: Int32? = nil,
         uptimeSeconds: Int? = nil,
         listeningPorts: [Int] = [],
         hasWarning: Bool,
         programStatus: ProgramStatusRecord?,
         progress: TerminalProgress? = nil,
+        sdNotifyState: SdNotifyLifecycle? = nil,
+        sdNotifyStatus: String? = nil,
         lastErrorExcerpt: String?,
         logPath: String?
     ) {
@@ -234,6 +240,7 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
         self.name = entry.name
         self.command = entry.command
         self.isRunning = status.isRunning
+        self.isStarting = isStarting ? true : nil
         self.isUnhealthy = status.isUnhealthy
         self.pid = pid
         self.uptimeSeconds = uptimeSeconds
@@ -241,6 +248,8 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
         self.hasWarning = hasWarning
         self.programStatus = programStatus.map(ProgramStatusSnapshot.init(record:))
         self.progress = progress
+        self.sdNotifyState = sdNotifyState?.rawValue
+        self.sdNotifyStatus = sdNotifyStatus
         self.lastErrorExcerpt = lastErrorExcerpt
         self.logPath = logPath
 

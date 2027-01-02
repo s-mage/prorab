@@ -16,92 +16,32 @@ struct ProcessDetectionTests {
         #expect(combined == "ERROR ok\r\n")
     }
 
-    @Test("Detects tsc --watch error transitions and clean recovery across screen clears")
-    func detectsTypeScriptWatchLifecycle() {
-        var analyzer = ProcessOutputAnalyzer(command: "yarn tsc --noEmit --watch")
-        #expect(analyzer.watcherKind == .typescript)
+    @Test("ProcessOutputAnalyzer preserves crash tail, handles carriage returns, and resets cleanly")
+    func preservesCrashTailAndResets() {
+        var analyzer = ProcessOutputAnalyzer()
 
-        // Initial clean build
-        let boot = AnsiStripper.strip("""
-        \u{1B}[2J\u{1B}[3J\u{1B}[H[5:10:01 PM] Starting compilation in watch mode...
-
-        [5:10:03 PM] Found 0 errors. Watching for file changes.
-        """)
-        let u1 = analyzer.processPlainText(boot + "\n")
-        #expect(u1.buildErrorCount == 0)
-        #expect(u1.lastErrorExcerpt == nil)
-
-        // File change introduces 2 TypeScript errors
-        let broken = AnsiStripper.strip("""
-        \u{1B}[2J\u{1B}[3J\u{1B}[H[5:11:12 PM] File change detected. Starting incremental compilation...
-
-        app/javascript/pages/Home.tsx(14,7): error TS2322: Type 'number' is not assignable to type 'string'.
-        app/javascript/pages/Home.tsx(28,3): error TS2304: Cannot find name 'missingVar'.
-
-        [5:11:13 PM] Found 2 errors. Watching for file changes.
-        """)
-        let u2 = analyzer.processPlainText(broken + "\n")
-        #expect(u2.buildErrorCount == 2)
-        #expect(u2.lastErrorExcerpt?.contains("TS2322") == true)
-        #expect(u2.lastErrorExcerpt?.contains("TS2304") == true)
-
-        // Fix errors -> clean build recovers
-        let fixed = """
-        [5:12:00 PM] File change detected. Starting incremental compilation...
-
-        [5:12:01 PM] Found 0 errors. Watching for file changes.
-        """
-        let u3 = analyzer.processPlainText(fixed + "\n")
-        #expect(u3.buildErrorCount == 0)
-        #expect(u3.lastErrorExcerpt == nil)
-    }
-
-    @Test("Detects esbuild --watch JS/CSS build failures and recovery")
-    func detectsEsbuildWatchLifecycle() {
-        var analyzer = ProcessOutputAnalyzer(command: "yarn build:css --watch")
-        #expect(analyzer.watcherKind == .esbuild)
-
-        let failure = """
-        [watch] build started (change: "app/assets/stylesheets/application.css")
-        ✘ [ERROR] Unexpected "}"
-
-            app/assets/stylesheets/application.css:42:0:
-              42 │ }
-                 ╵ ^
-
-        1 error
-        [watch] build finished, watching for changes...
-        """
-        let u1 = analyzer.processPlainText(failure + "\n")
-        #expect(u1.buildErrorCount == 1)
-        #expect(u1.lastErrorExcerpt?.contains("Unexpected") == true)
-
-        let recovery = """
-        [watch] build started (change: "app/assets/stylesheets/application.css")
-        [watch] build finished, watching for changes...
-        """
-        let u2 = analyzer.processPlainText(recovery + "\n")
-        #expect(u2.buildErrorCount == 0)
-        #expect(u2.lastErrorExcerpt == nil)
-    }
-
-    @Test("Flags generic Rails/Sidekiq errors and preserves tail excerpt on crash")
-    func genericHeuristicAndCrashTail() {
-        var analyzer = ProcessOutputAnalyzer(command: "bin/rails server -p 3000")
-        #expect(analyzer.watcherKind == .generic)
-
-        let output = """
-        => Booting Puma
-        => Rails 8.0.1 application starting in development
-        Exiting
-        /gems/puma/binder.rb:342:in `add_tcp_listener': Address already in use - bind(2) for "127.0.0.1" port 3000 (Errno::EADDRINUSE)
-        """
-        let u = analyzer.processPlainText(output + "\n")
-        #expect(u.buildErrorCount == nil)
-        #expect(u.hasWarning == true)
+        analyzer.processPlainText("boot line 1\r\nprogress 10%\rprogress 100%\r\n\n")
+        analyzer.processPlainText("fatal: something broke")
 
         let excerpt = analyzer.flushForUnexpectedExit()
-        #expect(excerpt?.contains("Address already in use") == true)
+        #expect(excerpt == "boot line 1\nprogress 100%\nfatal: something broke")
+
+        analyzer.reset()
+        #expect(analyzer.flushForUnexpectedExit() == nil)
+    }
+
+    @Test("ProcessOutputAnalyzer caps crash tail to the last 20 non-empty lines")
+    func capsCrashTailToTwentyLines() {
+        var analyzer = ProcessOutputAnalyzer()
+        for i in 1...35 {
+            analyzer.processPlainText("line-\(i)\n")
+        }
+
+        let excerpt = analyzer.flushForUnexpectedExit()
+        let lines = excerpt?.split(separator: "\n").map(String.init) ?? []
+        #expect(lines.count == 20)
+        #expect(lines.first == "line-16")
+        #expect(lines.last == "line-35")
     }
 
     @Test("RollingLogWriter creates log file and compacts when exceeding cap")
@@ -147,33 +87,5 @@ struct ProcessDetectionTests {
         let text = try String(contentsOf: writer.fileURL, encoding: .utf8)
         #expect(!text.utf8.contains(0x0D))
         #expect(text.contains("line-one\nline-two\n10%\n50%\n100%\n"))
-    }
-
-    @Test("ProcessOutputAnalyzer tracks isBuilding and readiness across watchers and servers")
-    func tracksBuildingAndReadinessSignals() {
-        var tsc = ProcessOutputAnalyzer(command: "yarn tsc --noEmit --watch")
-        let u1 = tsc.processPlainText("[5:10:01 PM] Starting compilation in watch mode...\n")
-        #expect(u1.isBuilding == true)
-        #expect(u1.hasReportedReady == false)
-
-        let u2 = tsc.processPlainText("[5:10:03 PM] Found 0 errors. Watching for file changes.\n")
-        #expect(u2.isBuilding == false)
-        #expect(u2.hasReportedReady == true)
-
-        let u3 = tsc.processPlainText("[5:11:00 PM] File change detected. Starting incremental compilation...\n")
-        #expect(u3.isBuilding == true)
-        #expect(u3.hasReportedReady == false)
-
-        var puma = ProcessOutputAnalyzer(command: "bin/rails server")
-        let p1 = puma.processPlainText("=> Booting Puma\n")
-        #expect(p1.hasReportedReady == false)
-
-        let p2 = puma.processPlainText("* Listening on http://127.0.0.1:3000\n")
-        #expect(p2.hasReportedReady == true)
-
-        var failedServer = ProcessOutputAnalyzer(command: "bin/rails server")
-        let f1 = failedServer.processPlainText("Error listening on 127.0.0.1:3000: Address already in use\n")
-        #expect(f1.hasWarning == true)
-        #expect(f1.hasReportedReady == false)
     }
 }

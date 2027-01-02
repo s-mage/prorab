@@ -307,8 +307,8 @@ struct ProrabCLITests {
         // Base64: "Web err" -> V2ViIGVycg== , "Worker err" -> V29ya2VyIGVycg==
         let procfile = """
         web: python3 server.py
-        tg: echo "Starting processing"; sleep 20
-        js: echo "[watch] build finished, watching for changes..."; sleep 20
+        tg: printf '\\033]7501;state=done:app=tg\\033\\\\'; echo "Starting processing"; sleep 20
+        js: printf '\\033]7501;state=done:app=js\\033\\\\'; sleep 20
         bad1: printf '\\033]7501;state=error:app=bad1:msg=V2ViIGVycg==\\033\\\\'; sleep 20
         bad2: printf '\\033]7501;state=error:app=bad2:msg=V29ya2VyIGVycg==\\033\\\\'; sleep 20
         """

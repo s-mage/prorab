@@ -228,7 +228,6 @@ private struct TerminalPaneView: View {
             statusLabel(
                 status: status,
                 isStarting: session?.isStarting ?? false,
-                hasWarning: session?.hasWarning ?? false,
                 programStatus: session?.programStatus,
                 terminalProgress: session?.terminalProgress,
                 sdNotifyState: session?.sdNotifyState
@@ -299,7 +298,6 @@ private struct TerminalPaneView: View {
     private func statusLabel(
         status: ProcessStatus,
         isStarting: Bool,
-        hasWarning: Bool,
         programStatus: ProgramStatusRecord?,
         terminalProgress: TerminalProgress?,
         sdNotifyState: SdNotifyLifecycle?
@@ -337,9 +335,6 @@ private struct TerminalPaneView: View {
                     Text("Running")
                         .foregroundStyle(.green)
                 }
-            } else if hasWarning {
-                Text(isMultiPane ? "Warning" : "Running (warning)")
-                    .foregroundStyle(.orange)
             } else {
                 Text("Running")
                     .foregroundStyle(.green)
@@ -374,9 +369,6 @@ private struct TerminalPaneView: View {
         case .stopping:
             Text("Stopping…")
                 .foregroundStyle(.secondary)
-        case let .buildError(count):
-            Text("ERR[\(count)]")
-                .foregroundStyle(.red)
         case let .exited(code):
             Text("EXITED[\(code)]")
                 .foregroundStyle(code == 0 ? Color.secondary : Color.red)

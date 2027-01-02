@@ -31,10 +31,19 @@ public enum ProrabSkill {
 
     1. **Inspect before spawning.** Run `prorab status` before starting a dev server, worker, or file watcher (`rails s`, `bin/dev`, `foreman`, `sidekiq`, `tsc --watch`, `esbuild --watch`). `prorab status` includes PID, detected listening ports, and uptime. If Prorab manages the project, never use raw `kill`/`pkill` or spawn duplicate servers inside your own shell — control them through `prorab`.
     2. **Debug via Prorab logs.** Read clean, ANSI- and CR-stripped errors and logs with `prorab logs --errors` (all errors in the current project), `prorab logs <process> --errors`, or `prorab logs <process...> -n 100` instead of grepping raw terminals or restarting servers blindly.
-    3. **Start, stop, and restart freely through Prorab.** Do not hesitate to run `prorab start`, `prorab stop`, `prorab restart`, or `prorab reload` whenever the task needs it (after updating `Gemfile`/`package.json`, running migrations, changing config/env, editing a `Procfile`, or starting a stopped stack). Use `prorab restart web tg --wait 5s` to restart multiple processes in parallel; `--wait` returns early as soon as processes bind their ports, finish watcher builds, or report readiness/errors.
-    4. **Verify before finishing.** Run `prorab check --wait 3s` before concluding a task to verify there are no watcher compilation errors (`ERR[n]`), crashed processes (`EXITED[code]`), or OSC 7501 `error`/`blocked` states.
-    5. **Respect human-attention prompts.** If a process reports `ALLOW`, `ASK`, `AUTH`, or `INPUT` (OSC 7501 `blocked`), report the process name and prompt message to the user so they can approve or respond in Prorab.
+    3. **Start, stop, and restart freely through Prorab.** Do not hesitate to run `prorab start`, `prorab stop`, `prorab restart`, or `prorab reload` whenever the task needs it (after updating `Gemfile`/`package.json`, running migrations, changing config/env, editing a `Procfile`, or starting a stopped stack). Use `prorab restart web tg --wait 5s` to restart multiple processes in parallel; `--wait` returns early as soon as processes report `sd_notify` `READY=1`, bind their ports, or report OSC 7501 readiness/errors.
+    4. **Verify before finishing.** Run `prorab check --wait 3s` before concluding a task to verify there are no crashed processes (`EXITED[code]`), OSC 7501 `error`/`blocked` states, or OSC 9;4 error/pause states.
+    5. **Respect human-attention prompts.** If a process reports `ALLOW`, `ASK`, `AUTH`, or `INPUT` (OSC 7501 `blocked` or PTY debugger/password mode), report the process name and prompt message to the user so they can approve or respond in Prorab.
     6. **Auto-launch when Prorab.app is closed.** `prorab start`, `prorab restart`, and `prorab reload` automatically launch `Prorab.app` in the background (without stealing window focus) and wait for its control socket; pass `--launch` on any other command (e.g., `prorab status --launch`) to do the same. Only fall back to ad-hoc shell workflows if launching `Prorab.app` itself fails with exit code `3` (e.g., `Prorab.app` is not installed).
+
+    ## Wiring Status & Readiness Reporting in a Project
+
+    Prorab runs on `libghostty-vt` and does not scrape stdout for tool-specific error strings. When setting up or improving a project's `Procfile` processes:
+
+    - Inspect each `Procfile` command to find which tools do not natively report readiness, progress, or errors via `sd_notify(3)` (`NOTIFY_SOCKET`), `OSC 7501`, or `OSC 9;4`, yet expose lifecycle or error hooks.
+    - For non-TCP daemons/workers (e.g., Sidekiq, Solid Queue, bots), wire `sd_notify` `READY=1` on startup so Prorab tracks starting vs. ready accurately and `--wait` returns as soon as the worker is up.
+    - For build watchers (`esbuild`, `vite`, `bun`, `tsc`) and runtime frameworks (Rails `Rails.error.subscribe`, Sidekiq `error_handlers`), wire native plugin or error-subscriber hooks to emit `OSC 7501` (`\\e]7501;state=working|idle|done|error|blocked:app=<name>:msg=<base64>\\e\\\\`) so compilation failures, warnings, and recovery show up directly in Prorab and `prorab check`.
+    - If commands fail with "command not found" under Prorab, check that `PATH` setup (Homebrew, `mise activate --shims`, `rbenv`, etc.) lives in `~/.zprofile` or `~/.bash_profile`, since Prorab runs non-interactive login shells (`$SHELL -l -c`).
 
     ## Quick Command Reference
 

@@ -605,7 +605,7 @@ public final class ControlServer: @unchecked Sendable {
                     }
                     let selection = ProcessSelection(projectID: project.id, entryID: proc.id)
                     let session = workspace.session(for: selection)
-                    return session?.isBuilding == true || session?.sdNotifyState == .reloading
+                    return session?.sdNotifyState == .reloading
                 }
             }
             if !hasInFlight {
@@ -661,10 +661,6 @@ public final class ControlServer: @unchecked Sendable {
                     }
 
                     if proc.state == "running" {
-                        if session?.isBuilding == true {
-                            allSettled = false
-                            continue
-                        }
                         if let sdState = session?.sdNotifyState {
                             if sdState != .ready {
                                 allSettled = false
@@ -678,11 +674,10 @@ public final class ControlServer: @unchecked Sendable {
                             continue
                         }
                         let hasPort = !(proc.listeningPorts ?? []).isEmpty
-                        let hasReadyLog = session?.hasReportedReady == true
                         let finishedOscWork = sawWorking.contains(selection)
                         let oscDone = proc.programStatus?.state == "done"
 
-                        if !(hasPort || hasReadyLog || finishedOscWork || oscDone) {
+                        if !(hasPort || finishedOscWork || oscDone) {
                             allSettled = false
                         }
                     } else {
@@ -819,7 +814,6 @@ public final class ControlServer: @unchecked Sendable {
                     pid: session?.pid,
                     uptimeSeconds: session?.uptimeSeconds,
                     listeningPorts: ports,
-                    hasWarning: session?.hasWarning ?? false,
                     programStatus: session?.programStatus,
                     progress: session?.terminalProgress,
                     sdNotifyState: session?.sdNotifyState,

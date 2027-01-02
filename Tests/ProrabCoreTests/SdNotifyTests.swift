@@ -49,7 +49,9 @@ struct SdNotifyTests {
             s.sendto(payload.encode('utf-8'), sock_path)
             s.close()
 
-        print('* Listening on http://0.0.0.0:3000', flush=True)
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
         sys.stdin.readline()
         notify('READY=1\\nSTATUS=Ready after warm-up')
         time.sleep(10)
@@ -75,7 +77,7 @@ struct SdNotifyTests {
         let session1 = try #require(ws1.session(for: sel1))
 
         #expect(session1.knownSdNotify == false)
-        #expect(await waitUntil { session1.hasReportedReady })
+        #expect(await waitUntil { !session1.listeningPorts().isEmpty })
 
         // Trigger READY=1 -> learns sd_notify and persists it into projects.json.
         session1.sendPaste("\n")
@@ -84,7 +86,7 @@ struct SdNotifyTests {
         #expect(savedAfterLearn.sdNotifyProcesses[project1.procfilePath] == ["web"])
         ws1.stopAllProcessesSynchronously()
 
-        // Run 2 (simulated Prorab restart): starts in `starting` state and ignores early Listening line until READY=1.
+        // Run 2 (simulated Prorab restart): starts in `starting` state and ignores early port bind until READY=1.
         let ws2 = WorkspaceState(store: store, spawnsProcesses: true, shell: "/bin/sh", logsDirectory: nil)
         defer { ws2.stopAllProcessesSynchronously() }
         let project2 = try #require(ws2.projects.first)
@@ -94,10 +96,10 @@ struct SdNotifyTests {
 
         #expect(session2.knownSdNotify == true)
         #expect(session2.isStarting == true)
-        #expect(await waitUntil { session2.hasReportedReady })
-        // Still waiting for READY=1 despite the Listening log line and any detected listening port.
+        #expect(await waitUntil { !session2.listeningPorts().isEmpty })
+        // Still waiting for READY=1 despite the bound TCP listening port.
         #expect(session2.isStarting == true)
-        #expect(session2.isReady(listeningPorts: [3000]) == false)
+        #expect(session2.isReady() == false)
 
         session2.sendPaste("\n")
         #expect(await waitUntil { session2.sdNotifyState == .ready })

@@ -4,7 +4,7 @@ Prorab is a native macOS Foreman GUI for running and monitoring `Procfile` proje
 
 ## Status
 
-Prorab is at `v0.7.0`. Core process execution, multi-pane interactive terminals, failure and readiness detection, PTY input-mode and listening-port inspection, undo and redo for Project and Active Pane state, CLI control, find in scrollback, and system dark mode are complete. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
+Prorab is at `v0.8.0`. Core process execution, multi-pane interactive terminals, protocol-based status and readiness detection, PTY input-mode and listening-port inspection, undo and redo for Project and Active Pane state, CLI control, find in scrollback, and system dark mode are complete. All output string heuristics and hardcoded `PATH` shims have been removed in favor of standard protocols and login shell configuration. The next step is using Prorab daily on real work projects to surface real friction before expanding scope.
 
 ## Glossary
 
@@ -17,9 +17,9 @@ Prorab is at `v0.7.0`. Core process execution, multi-pane interactive terminals,
 
 Prorab builds with Swift Package Manager and packages into an ad-hoc signed Apple Silicon macOS app bundle. Core process management, `Procfile` parsing, terminal emulation, log writing, and the local control server live in a pure Swift library separate from the SwiftUI and AppKit shell.
 
-Each Process Tab owns a real Unix PTY launched inside a fresh login shell and its own process group. Owning the PTY lets raw terminal output fan out to `libghostty-vt`, watcher error detectors, scrollback search, and ANSI-stripped rolling log files. Merging `stdout` and `stderr` inside a PTY preserves `isatty` for interactive debuggers like `binding.irb`, so reliable failure detection comes from exit codes, structured watcher output, and `OSC 7501` Program Status reports.
+Each Process Tab owns a real Unix PTY launched inside a fresh login shell and its own process group. Owning the PTY lets raw terminal output fan out to `libghostty-vt`, scrollback search, a crash-tail buffer, and ANSI-stripped rolling log files. Merging `stdout` and `stderr` inside a PTY preserves `isatty` for interactive debuggers like `binding.irb`, so failure and readiness detection comes from exit codes, `sd_notify`, `OSC 7501` Program Status reports, `OSC 9;4` progress and error reports, listening ports, and PTY `termios` flags.
 
-GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a login shell and terminates via process-group signals on stop or app quit. Only Project references are persisted across launches. Active Panes are never persisted.
+GUI apps on macOS do not inherit an interactive terminal `PATH`, so each process launches in a login shell that reads the user's login profile and terminates via process-group signals on stop or app quit. Only Project references and learned `sd_notify` process names are persisted across launches. Active Panes are never persisted.
 
 ## Done
 
@@ -35,14 +35,14 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 
 ### Status detection, logs, and layout
 
-- [x] Unified status indicators for stopped, stopping, starting, running, build errors, program errors, attention prompts, and exit codes.
-- [x] Structured error and recovery detection for `tsc` and `esbuild` watch modes, plus generic warning heuristics and crash tail capture.
+- [x] Unified status indicators for stopped, stopping, starting, running, program errors, attention prompts, and exit codes, with rolling crash-tail capture on non-zero exits.
 - [x] `OSC 7501` Program Status support with capability query replies, hierarchical record management, progress percentages, human-attention badges, and acknowledgement on pane focus.
 - [x] `OSC 9;4` progress, pause, and error tracking across the sidebar, Active Pane headers, `Cmd+E`, and CLI status output.
-- [x] `sd_notify` supervisor support via per-process `NOTIFY_SOCKET` datagram sockets handling `READY=1`, `RELOADING=1`, `STOPPING=1`, and `STATUS=` notifications for Puma and other compatible daemons, learning which processes speak `sd_notify` across restarts to drive the starting indicator, instant port refresh, and `--wait` readiness.
+- [x] `sd_notify` supervisor support via per-process `NOTIFY_SOCKET` datagram sockets handling `READY=1`, `RELOADING=1`, `STOPPING=1`, and `STATUS=` notifications, learning which processes speak `sd_notify` across restarts to drive the starting indicator, instant port refresh, and `--wait` readiness.
 - [x] Kernel PTY `termios` detection via `ICANON` and `ECHO` flags so paused debuggers, interactive REPLs, and password prompts surface as attention states in the sidebar, `Cmd+E`, and CLI.
 - [x] Kernel TCP listening-port detection via `libproc` across each tab's process group and child tree, shown inline after process names in the GUI and in `prorab status`.
 - [x] Bounded ANSI- and carriage-return-stripped rolling log files per process with one-click copy for the log path and last error excerpt.
+- [x] Troubleshooting and recipe documentation in [docs/troubleshooting.md](docs/troubleshooting.md) covering login shell `PATH` setup, `sd_notify` workers, and `OSC 7501` hooks for Rails, Sidekiq, and JS bundlers.
 - [x] Adaptive ephemeral multi-pane grid supporting single click to replace, `Cmd+Click` to append, Project header click to toggle all Project panes, double-click to start all Project processes, immediate terminal keyboard focus on tab open and switch, focus accent bar tied to real keyboard focus, and non-destructive pane hiding.
 - [x] Keyboard shortcuts across pane navigation, process and project lifecycle, terminal clearing, font zoom, error jumping via `Cmd+E`, and diagnostics copy.
 
@@ -59,7 +59,7 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 
 ### Sidebar overview and anomaly controls
 
-- [ ] Add an unhealthy processes toggle in the sidebar. Show the control only when at least one process has a build error, program error, non-zero exit, or `OSC 7501` attention prompt, and open all unhealthy processes together as Active Panes when toggled.
+- [ ] Add an unhealthy processes toggle in the sidebar. Show the control only when at least one process has a program error, non-zero exit, or attention prompt, and open all unhealthy processes together as Active Panes when toggled.
 - [ ] Add a sidebar toggle to hide stopped Projects. Hide Projects that have no running processes while keeping stopped Process Tabs inside active Projects visible.
 - [ ] Add an anomaly resource indicator backed by macOS `proc_pid_rusage` summed across each Process Tab's process group and child PIDs from `proc_listpgrppids` and `proc_listchildpids`. Sample `ri_phys_footprint` for physical memory, `ri_user_time` and `ri_system_time` deltas for CPU percentage, and `ri_diskio_bytesread` and `ri_diskio_byteswritten` for disk I/O. Stay hidden during normal operation and surface a compact indicator only when a process spikes CPU, thrashes disk, or leaks memory.
 
@@ -81,6 +81,14 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 - [ ] Write a reviewer architecture guide linking Swift, AppKit, `libghostty-vt`, and POSIX documentation.
 - [ ] Design a menu bar health indicator and desktop notifications that stay quiet during rapid LLM-driven edits and restarts.
 
+## Upstream protocol adoption
+
+Prorab avoids scraping process stdout and relies on open protocols instead. Upstream contributions to common dev tools benefit every modern terminal and supervisor.
+
+- [ ] `sd_notify` readiness support in background workers that do not bind a TCP port, such as Sidekiq, Solid Queue, GoodJob, and Karafka.
+- [ ] `OSC 9;4` or `OSC 7501` build start, error, and clean-recovery reporting in watch-mode compilers and bundlers, such as `esbuild`, `vite`, `bun`, and `tsc`.
+- [ ] `OSC 7501` error reporting hooks or small companion integrations for Rails and Sidekiq development workflows.
+
 ## Open questions
 
 - An LLM editing code triggers rapid rebuilds and `prorab restart` calls. What settling rule keeps desktop notifications and a menu bar indicator quiet during active edits while still alerting on persistent failures and `OSC 7501` prompts?
@@ -96,6 +104,7 @@ GUI apps on macOS do not inherit a shell `PATH`, so each process launches in a l
 | Tests | `Tests/ProrabCoreTests` |
 | Build, install, and release scripts | `scripts/` |
 | Agent integration guide | [docs/agent-integration.md](docs/agent-integration.md) |
+| Troubleshooting and recipes | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | Portable agent skill | [skills/prorab/SKILL.md](skills/prorab/SKILL.md) |
 
 ## External references

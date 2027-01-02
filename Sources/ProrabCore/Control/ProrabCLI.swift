@@ -744,7 +744,7 @@ public enum ProrabCLIRunner {
                     break
                 }
             }
-            return proc.hasWarning ? "running (warn)" : "running"
+            return "running"
         case "needs_attention":
             if proc.programStatus?.state != "blocked", let tp = proc.progress, tp.state == .pause {
                 if let pct = tp.progress { return "PAUSE \(pct)%" }
@@ -765,8 +765,6 @@ public enum ProrabCLIRunner {
                 return "ERR \(pct)%"
             }
             return "ERR"
-        case "build_error":
-            return "ERR[\(proc.buildErrorCount ?? 1)]"
         case "exited":
             return "EXITED[\(proc.exitCode ?? 0)]"
         case "stopping":

@@ -387,10 +387,6 @@ private struct ProcessTabRow: View {
         session?.status ?? .stopped
     }
 
-    private var hasWarning: Bool {
-        session?.hasWarning ?? false
-    }
-
     private var isStarting: Bool {
         session?.isStarting ?? false
     }
@@ -534,10 +530,7 @@ private struct ProcessTabRow: View {
     private var statusGlyph: some View {
         switch status {
         case .running:
-            if hasWarning {
-                ProrabIcon(glyph: .statusWarning, size: 11)
-                    .foregroundStyle(isFocused ? Color.white : Color.orange)
-            } else if isStarting {
+            if isStarting {
                 ProrabIcon(glyph: .statusRunning, size: 12)
                     .foregroundStyle(isFocused ? Color.white.opacity(0.6) : Color.secondary)
             } else {
@@ -553,9 +546,6 @@ private struct ProcessTabRow: View {
         case .stopping:
             ProrabIcon(glyph: .statusStopping, size: 11)
                 .foregroundStyle(isFocused ? Color.white.opacity(0.8) : Color.secondary)
-        case .buildError:
-            ProrabIcon(glyph: .statusError, size: 12)
-                .foregroundStyle(isFocused ? Color.white : Color.red)
         case let .exited(code):
             if code != 0 {
                 ProrabIcon(glyph: .statusError, size: 12)
@@ -603,12 +593,6 @@ private struct ProcessTabRow: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-        case let .buildError(count):
-            Text("ERR[\(count)]")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(isFocused ? Color.white : Color.red)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
         case let .exited(code):
             Text("EXITED[\(code)]")
                 .font(.system(size: 10, weight: code == 0 ? .regular : .semibold))

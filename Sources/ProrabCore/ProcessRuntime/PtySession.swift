@@ -566,28 +566,6 @@ public final class PtySession: @unchecked Sendable {
             env["LANG"] = "en_US.UTF-8"
         }
 
-        // Append common macOS developer/shim paths if present on disk so tools work even when
-        // launched from Finder without an interactive terminal's inherited PATH.
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let fallbackDirs = [
-            "\(home)/.local/share/mise/shims",
-            "\(home)/.rbenv/shims",
-            "\(home)/.asdf/shims",
-            "\(home)/.nodenv/shims",
-            "/opt/homebrew/bin",
-            "/opt/homebrew/sbin",
-            "/usr/local/bin",
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin"
-        ]
-        var pathParts = (env["PATH"] ?? "").split(separator: ":").map(String.init)
-        for dir in fallbackDirs where !pathParts.contains(dir) && FileManager.default.fileExists(atPath: dir) {
-            pathParts.append(dir)
-        }
-        env["PATH"] = pathParts.joined(separator: ":")
-
         for (key, value) in extra {
             env[key] = value
         }

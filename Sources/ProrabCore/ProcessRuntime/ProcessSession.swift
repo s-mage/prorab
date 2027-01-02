@@ -22,10 +22,7 @@ public final class ProcessSession: Identifiable {
     public private(set) var exitCode: Int32?
     public private(set) var spawnError: String?
     public private(set) var scrollOffsetFromBottom = 0
-    public private(set) var hasWarning = false
-    public private(set) var isBuilding = false
     public private(set) var isStarting = false
-    public private(set) var hasReportedReady = false
     public private(set) var startedAt: Date?
     public private(set) var detectedPorts: [Int] = []
     public private(set) var lastErrorExcerpt: String?
@@ -63,17 +60,15 @@ public final class ProcessSession: Identifiable {
         return ports
     }
 
-    /// True once a running process has confirmed readiness (via `sd_notify` `READY=1`, listening port,
-    /// or log readiness banner) and is not actively compiling or reloading.
+    /// True once a running process has confirmed readiness (via `sd_notify` `READY=1` or a listening port).
     public func isReady(listeningPorts: [Int]? = nil) -> Bool {
-        guard isRunning, !isBuilding else { return false }
+        guard isRunning else { return false }
         if let sdNotifyState {
             return sdNotifyState == .ready
         }
         if knownSdNotify || hasReceivedSdNotify {
             return false
         }
-        if hasReportedReady { return true }
         let ports = listeningPorts ?? self.listeningPorts()
         return !ports.isEmpty
     }
@@ -98,17 +93,13 @@ public final class ProcessSession: Identifiable {
 
     private var lifecycle: LifecycleState = .stopped
     private var ptyInputMode: PtyInputMode = .normal
-    private var buildErrorCount = 0
-    private var watcherErrorExcerpt: String?
     private var programErrorExcerpt: String?
     private var exitErrorExcerpt: String?
     private var programStatusStore = ProgramStatusStore()
 
     private var pty: PtySession?
     private var sdNotifySocket: SdNotifySocket?
-    private var startingFallbackTask: Task<Void, Never>?
     private let onLearnSdNotify: (@MainActor () -> Void)?
-    private let expectsWatcherReadiness: Bool
     private var cols: UInt16 = 80
     private var rows: UInt16 = 24
     private var cellWidthPx: UInt32 = 8
@@ -155,16 +146,14 @@ public final class ProcessSession: Identifiable {
     }
 
     /// Thread-safe pipeline running off the main thread on the PTY I/O queue:
-    /// strips ANSI, writes to rolling log, and feeds `ProcessOutputAnalyzer`.
+    /// strips ANSI, writes to rolling log, and feeds the crash-tail line buffer.
     private final class OutputPipeline: @unchecked Sendable {
         private let lock = NSLock()
         private var stripper = AnsiStripper()
-        private var analyzer: ProcessOutputAnalyzer
+        private var analyzer = ProcessOutputAnalyzer()
         private let logWriter: RollingLogWriter?
-        private var lastPublished: ProcessAnalysisUpdate?
 
-        init(command: String, logWriter: RollingLogWriter?) {
-            self.analyzer = ProcessOutputAnalyzer(command: command)
+        init(logWriter: RollingLogWriter?) {
             self.logWriter = logWriter
         }
 
@@ -172,26 +161,20 @@ public final class ProcessSession: Identifiable {
             lock.lock()
             stripper = AnsiStripper()
             analyzer.reset()
-            lastPublished = nil
             lock.unlock()
             logWriter?.startNewSession(command: command)
         }
 
-        /// Processes a raw PTY chunk and returns an update only when observed analysis state changed.
-        func consume(_ rawData: Data) -> ProcessAnalysisUpdate? {
+        /// Processes a raw PTY chunk off the main thread.
+        func consume(_ rawData: Data) {
             lock.lock()
             let plain = stripper.strip(rawData)
-            let update = analyzer.processPlainText(plain)
-            let changed = (update != lastPublished)
-            if changed {
-                lastPublished = update
-            }
+            analyzer.processPlainText(plain)
             lock.unlock()
 
             if !plain.isEmpty {
                 logWriter?.append(plain)
             }
-            return changed ? update : nil
         }
 
         func flushForUnexpectedExit() -> String? {
@@ -237,11 +220,7 @@ public final class ProcessSession: Identifiable {
             RollingLogWriter(projectName: projectName, processName: entry.name, baseDirectory: $0)
         }
         self.logFileURL = writer?.fileURL
-        self.outputPipeline = OutputPipeline(command: entry.command, logWriter: writer)
-        let lowerCmd = entry.command.lowercased()
-        // Only treat literal `tsc` / `esbuild` commands as guaranteed to emit start/finish build lines.
-        // Wrapper scripts like `bun run build:css --watch` may invoke silent watchers such as `postcss`.
-        self.expectsWatcherReadiness = lowerCmd.contains("tsc") || lowerCmd.contains("esbuild")
+        self.outputPipeline = OutputPipeline(logWriter: writer)
 
         let observerBox = dirtyObserver
         terminal.setUpdateHandler {
@@ -289,16 +268,9 @@ public final class ProcessSession: Identifiable {
         ptyInputMode = .normal
         exitCode = nil
         spawnError = nil
-        hasWarning = false
-        isBuilding = false
         isStarting = false
-        hasReportedReady = false
-        startingFallbackTask?.cancel()
-        startingFallbackTask = nil
         startedAt = nil
         detectedPorts = []
-        buildErrorCount = 0
-        watcherErrorExcerpt = nil
         programErrorExcerpt = nil
         exitErrorExcerpt = nil
         programStatusStore.reset()
@@ -337,13 +309,9 @@ public final class ProcessSession: Identifiable {
                     heightPx: heightPx,
                     extraEnvironment: extraEnv
                 ),
-                onOutput: { [weak self, weak engine] data in
+                onOutput: { [weak engine] data in
                     engine?.feed(data)
-                    if let update = pipeline.consume(data) {
-                        Task { @MainActor [weak self] in
-                            self?.applyAnalysisUpdate(update, generation: activeGeneration)
-                        }
-                    }
+                    pipeline.consume(data)
                 },
                 onExit: { [weak self] code in
                     Task { @MainActor [weak self] in
@@ -365,12 +333,8 @@ public final class ProcessSession: Identifiable {
             self.pty = session
             self.startedAt = Date()
             self.lifecycle = .running
-            // Only show "starting" (gray hand) when this process has a real readiness signal
-            // (known sd_notify daemon or literal tsc/esbuild). Silent tools stay honest.
+            // Only show "starting" (gray hand) when this process is known to speak sd_notify.
             self.isStarting = awaitsExplicitReadiness
-            if self.isStarting && expectsWatcherReadiness && !knownSdNotify {
-                scheduleWatcherStartingFallback(generation: activeGeneration)
-            }
             recomputeDerivedStatus()
 
             engine.setWritePtyHandler { [weak session] reply in
@@ -413,14 +377,10 @@ public final class ProcessSession: Identifiable {
             recomputeDerivedStatus()
             pty.stop()
         } else {
-            startingFallbackTask?.cancel()
-            startingFallbackTask = nil
             lifecycle = .stopped
             startedAt = nil
             detectedPorts = []
-            isBuilding = false
             isStarting = false
-            hasReportedReady = false
             ptyInputMode = .normal
             programStatusStore.reset()
             programStatus = nil
@@ -445,14 +405,11 @@ public final class ProcessSession: Identifiable {
         }
         sdNotifySocket?.stop()
         sdNotifySocket = nil
-        startingFallbackTask?.cancel()
-        startingFallbackTask = nil
         lifecycle = .stopped
         startedAt = nil
         detectedPorts = []
-        isBuilding = false
         isStarting = false
-        hasReportedReady = false
+        ptyInputMode = .normal
         programStatusStore.reset()
         programStatus = nil
         terminalProgress = nil
@@ -676,28 +633,6 @@ public final class ProcessSession: Identifiable {
 
     // MARK: - State Updates
 
-    private func applyAnalysisUpdate(_ update: ProcessAnalysisUpdate, generation: UInt64) {
-        guard generation == runGeneration, lifecycle == .running else { return }
-
-        hasWarning = update.hasWarning
-        isBuilding = update.isBuilding
-        hasReportedReady = update.hasReportedReady
-        if let excerpt = update.lastErrorExcerpt {
-            watcherErrorExcerpt = excerpt
-        } else if update.buildErrorCount == 0 {
-            watcherErrorExcerpt = nil
-        }
-
-        if let count = update.buildErrorCount {
-            buildErrorCount = max(0, count)
-        }
-        if update.isBuilding && !hasReportedReady && sdNotifyState != .ready {
-            isStarting = true
-        }
-        updateStartingStateIfReady()
-        recomputeDerivedStatus()
-    }
-
     private func applyProgramStatusReport(_ report: ProgramStatusReport, generation: UInt64) {
         guard generation == runGeneration else { return }
         programStatusStore.apply(report)
@@ -780,44 +715,13 @@ public final class ProcessSession: Identifiable {
     }
 
     private var awaitsExplicitReadiness: Bool {
-        (knownSdNotify && sdNotifySocket != nil) || hasReceivedSdNotify || expectsWatcherReadiness
-    }
-
-    private func scheduleWatcherStartingFallback(generation: UInt64) {
-        startingFallbackTask?.cancel()
-        startingFallbackTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(5.0))
-            guard let self, generation == self.runGeneration, self.lifecycle == .running else { return }
-            if !self.isBuilding && !self.hasReceivedSdNotify {
-                self.isStarting = false
-            }
-        }
+        (knownSdNotify && sdNotifySocket != nil) || hasReceivedSdNotify
     }
 
     private func updateStartingStateIfReady() {
         guard isStarting, lifecycle == .running else { return }
-
-        // Authoritative sd_notify readiness always wins.
         if sdNotifyState == .ready {
             isStarting = false
-            startingFallbackTask?.cancel()
-            startingFallbackTask = nil
-            return
-        }
-
-        // If this process is known to speak sd_notify (with an active NOTIFY_SOCKET), wait for READY=1.
-        if (knownSdNotify && sdNotifySocket != nil) || hasReceivedSdNotify {
-            return
-        }
-
-        if isBuilding {
-            return
-        }
-
-        if hasReportedReady || !detectedPorts.isEmpty {
-            isStarting = false
-            startingFallbackTask?.cancel()
-            startingFallbackTask = nil
         }
     }
 
@@ -847,8 +751,6 @@ public final class ProcessSession: Identifiable {
                 status = .needsAttention(kind: summary.kind)
             } else if let summary = programStatus, summary.state == .error {
                 status = .programError
-            } else if buildErrorCount > 0 {
-                status = .buildError(count: buildErrorCount)
             } else if ptyInputMode == .password {
                 status = .needsAttention(kind: .auth)
             } else if ptyInputMode == .interactive {
@@ -864,8 +766,6 @@ public final class ProcessSession: Identifiable {
 
         if let programErrorExcerpt, !programErrorExcerpt.isEmpty {
             lastErrorExcerpt = programErrorExcerpt
-        } else if let watcherErrorExcerpt, !watcherErrorExcerpt.isEmpty {
-            lastErrorExcerpt = watcherErrorExcerpt
         } else if let exitErrorExcerpt, !exitErrorExcerpt.isEmpty {
             lastErrorExcerpt = exitErrorExcerpt
         } else if let spawnError, !spawnError.isEmpty {
@@ -881,17 +781,13 @@ public final class ProcessSession: Identifiable {
         self.pty = nil
         self.sdNotifySocket?.stop()
         self.sdNotifySocket = nil
-        self.startingFallbackTask?.cancel()
-        self.startingFallbackTask = nil
         self.startedAt = nil
         self.detectedPorts = []
         self.terminalProgress = nil
         self.sdNotifyState = nil
         self.sdNotifyStatus = nil
         self.hasReceivedSdNotify = false
-        self.isBuilding = false
         self.isStarting = false
-        self.hasReportedReady = false
         self.ptyInputMode = .normal
         self.exitCode = code
 

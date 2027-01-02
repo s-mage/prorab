@@ -211,9 +211,7 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
     public let pid: Int32?
     public let uptimeSeconds: Int?
     public let listeningPorts: [Int]?
-    public let buildErrorCount: Int?
     public let exitCode: Int32?
-    public let hasWarning: Bool
     public let programStatus: ProgramStatusSnapshot?
     public let progress: TerminalProgress?
     public let sdNotifyState: String?
@@ -228,7 +226,6 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
         pid: Int32? = nil,
         uptimeSeconds: Int? = nil,
         listeningPorts: [Int] = [],
-        hasWarning: Bool,
         programStatus: ProgramStatusRecord?,
         progress: TerminalProgress? = nil,
         sdNotifyState: SdNotifyLifecycle? = nil,
@@ -245,7 +242,6 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
         self.pid = pid
         self.uptimeSeconds = uptimeSeconds
         self.listeningPorts = listeningPorts.isEmpty ? nil : listeningPorts
-        self.hasWarning = hasWarning
         self.programStatus = programStatus.map(ProgramStatusSnapshot.init(record:))
         self.progress = progress
         self.sdNotifyState = sdNotifyState?.rawValue
@@ -256,31 +252,21 @@ public struct ProcessStatusSnapshot: Codable, Equatable, Sendable {
         switch status {
         case .stopped:
             self.state = "stopped"
-            self.buildErrorCount = nil
             self.exitCode = nil
         case .stopping:
             self.state = "stopping"
-            self.buildErrorCount = nil
             self.exitCode = nil
         case .running:
             self.state = "running"
-            self.buildErrorCount = nil
             self.exitCode = nil
         case .needsAttention:
             self.state = "needs_attention"
-            self.buildErrorCount = nil
             self.exitCode = nil
         case .programError:
             self.state = "program_error"
-            self.buildErrorCount = nil
-            self.exitCode = nil
-        case let .buildError(count):
-            self.state = "build_error"
-            self.buildErrorCount = count
             self.exitCode = nil
         case let .exited(code):
             self.state = "exited"
-            self.buildErrorCount = nil
             self.exitCode = code
         }
     }

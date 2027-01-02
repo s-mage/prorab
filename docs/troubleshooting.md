@@ -98,15 +98,17 @@ const osc7501StatusPlugin = {
   name: "osc7501-status",
   setup(build) {
     build.onStart(() => {
+      if (!process.stdout.isTTY) return;
       process.stdout.write("\x1b]7501;state=working:app=esbuild\x1b\\");
     });
     build.onEnd((result) => {
+      if (!process.stdout.isTTY) return;
       if (result.errors.length > 0) {
         const first = result.errors[0].text;
         const msg = Buffer.from(`${result.errors.length} error(s): ${first}`).toString("base64");
         process.stdout.write(`\x1b]7501;state=error:app=esbuild:msg=${msg}\x1b\\`);
       } else {
-        process.stdout.write("\x1b]7501;state=idle:app=esbuild\x1b\\");
+        process.stdout.write("\x1b]7501;state=done:app=esbuild\x1b\\");
       }
     });
   },

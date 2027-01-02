@@ -20,10 +20,19 @@ Use the `prorab` CLI whenever working in a project whose development processes (
 
 Prorab runs on `libghostty-vt` and does not scrape stdout for tool-specific error strings. When setting up or improving a project's `Procfile` processes:
 
-- Inspect each `Procfile` command to find which tools do not natively report readiness, progress, or errors via `sd_notify(3)` (`NOTIFY_SOCKET`), `OSC 7501`, or `OSC 9;4`, yet expose lifecycle or error hooks.
-- For non-TCP daemons/workers (e.g., Sidekiq, Solid Queue, bots), wire `sd_notify` `READY=1` on startup so Prorab tracks starting vs. ready accurately and `--wait` returns as soon as the worker is up.
-- For build watchers (`esbuild`, `vite`, `bun`, `tsc`) and runtime frameworks (Rails `Rails.error.subscribe`, Sidekiq `error_handlers`), wire native plugin or error-subscriber hooks to emit `OSC 7501` (`\e]7501;state=working|idle|done|error|blocked:app=<name>:msg=<base64>\e\\`) so compilation failures, warnings, and recovery show up directly in Prorab and `prorab check`.
-- If commands fail with "command not found" under Prorab, check that `PATH` setup (Homebrew, `mise activate --shims`, `rbenv`, etc.) lives in `~/.zprofile` or `~/.bash_profile`, since Prorab runs non-interactive login shells (`$SHELL -l -c`).
+1. **Check what is already reported first.** Run `prorab status --json` on the running stack before editing any code to see which processes already report `sdNotifyState` or `programStatus` natively (for example, Puma auto-enables `sd_notify` whenever `NOTIFY_SOCKET` is set). Only wire processes that are missing readiness or error reporting.
+2. **Name files after the protocols, not Prorab.** Name helpers, scripts, and initializers after the standards (`osc7501`, `sd_notify`), not `prorab` — these are standard protocols, not Prorab-specific adapters.
+3. **Keep `sd_notify` and `OSC 7501` separate with strict gating:**
+   - **`sd_notify` (`NOTIFY_SOCKET`)** — daemon/server lifecycle only (`READY=1`, `STATUS=...`, `STOPPING=1`). Gate strictly on `NOTIFY_SOCKET` being set. Do not also emit `OSC 7501` on startup for processes that report readiness via `sd_notify`.
+   - **`OSC 7501` (stdout escape sequence)** — build watcher progress (`working` → `done` / `error`) and runtime error/recovery reporting (`error` → `idle`). Gate strictly on stdout being a TTY (`process.stdout.isTTY` / `$stdout.tty?`), since Prorab attaches a PTY via `libghostty-vt`. Keep `OSC 7501` helpers in separate files from `sd_notify`.
+4. **OSC 7501 wire format and states:** `\e]7501;state=<state>:app=<name>[:msg=<base64>]\e\\` (`:msg=<base64>` is optional — omit it for `working`, `done`, and `idle`):
+   - `working` — build or task in progress
+   - `done` — finished build (watchers such as `esbuild`, `vite`, `bun`, `tsc`)
+   - `idle` — daemon clearing a prior error (e.g. Rails after a clean request)
+   - `error` — build or runtime failure (include base64 `msg`)
+   - `blocked` — waiting on human input/approval
+5. **Verify with JSON status.** After wiring hooks, run `prorab reload --wait 5s` and inspect `sdNotifyState`, `sdNotifyStatus`, and `programStatus` in `prorab status --json` to confirm each process reports cleanly.
+6. **Login shell `PATH`.** If commands fail with "command not found" under Prorab, check that `PATH` setup (Homebrew, `mise activate --shims`, `rbenv`, etc.) lives in `~/.zprofile` or `~/.bash_profile`, since Prorab runs non-interactive login shells (`$SHELL -l -c`).
 
 ## Quick Command Reference
 
